@@ -3,6 +3,8 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
+SET LOCAL search_path TO public;
+SELECT pg_advisory_xact_lock(1331056197, 1);
 ALTER TABLE knowledge_items ADD COLUMN IF NOT EXISTS sources_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE entities ADD COLUMN IF NOT EXISTS card_ids TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 ALTER TABLE relations ADD COLUMN IF NOT EXISTS card_ids TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

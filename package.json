@@ -15,7 +15,7 @@
     "db:upgrade": "node scripts/upgrade-workspace.mjs",
     "db:push": "prisma db push --config prisma/config.ts",
     "test": "tsx --test tests/*.test.ts",
-    "test:smoke": "node scripts/smoke-workspace.cjs",
+    "test:smoke": "node scripts/smoke-front.cjs && node scripts/smoke-workspace.cjs",
     "test:browser": "playwright test"
   },
   "dependencies": {

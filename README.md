@@ -110,7 +110,7 @@ cp -n .env.example .env
 
 ### 旧库升级和订阅调度
 
-将需要升级的原库连接串放入当前进程的 `DATABASE_URL`，确认指向正确的数据库。下列命令不会自动读取仓库里的 .env。先运行只读检查，再在备份和副本验证完成后执行升级。升级程序会暂时锁定应用表写入，在原库的独立 schema 中保留一份旧数据，再执行增量 SQL，逐行比较旧字段后提交。需要对 public 下的 12 张旧表有访问权和建表、建 schema 权限。已升级的实例会跳过重复执行。私有副本仅用于这次升级恢复，仍应保留独立的数据库备份。
+将需要升级的原库连接串放入当前进程的 `DATABASE_URL`，确认指向正确的数据库。下列命令不会自动读取仓库里的 .env。先运行只读检查，再在备份和副本验证完成后执行升级。升级程序会等待在途写入提交，暂时锁定应用表写入，在原库的独立私有 schema 中保留一份旧数据，再执行增量 SQL，逐行比较旧字段后提交。检查同时覆盖订阅表的行级安全、访问授权和所需索引。需要对 public 下的 12 张旧表有访问权和建表、建 schema 权限。已升级的实例会跳过重复执行。私有副本仅用于这次升级恢复，仍应保留独立的数据库备份。
 [增量升级 SQL](prisma/upgrade-workspace.sql) 适用于已存在原版 OmniVision 表结构的 PostgreSQL 数据库。先备份并在副本上验证，升级脚本仅增加字段、索引和订阅表，保留无法追溯到卡片的旧版图谱记录。全新空库使用上面的初始化命令。
 
 ```sh
@@ -133,7 +133,7 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-- 发布后可执行 `OV_URL=https://www.omnivision.top npm run test:smoke`。使用隔离的桌面和手机浏览器环境，从实际部署的资源验证图谱、研究、导入、OCR、备份与周报。只允许同源静态 GET 请求及健康和能力查询，禁止联网检索、账户写入和模型调用。默认使用本机 Chrome。
+- 发布后可执行 `OV_URL=https://www.omnivision.top npm run test:smoke`。使用隔离的桌面和手机浏览器环境，从实际部署的资源验证首页、对比、导出、档案、图谱、研究、导入、OCR、备份与周报。线上测试仅放行同源静态 GET 请求及健康和能力查询，检索、对比和联网结果由本地样例提供。账户写入和模型调用需要在单独的测试环境验证。默认使用本机 Chrome。
 - 浏览器测试读取刚构建的 `dist`，在 43173 和 43101 端口启动隔离的前后端。已安装 Chrome 的 macOS 或 Linux 环境也可以跳过 Chromium 安装，运行 `PLAYWRIGHT_CHANNEL=chrome npm run test:browser`。
 - 数据库集成测试默认跳过。使用单独的本机测试库 `omnivision_test`，初始化后把连接串放入 `OMNIVISION_TEST_DATABASE_URL` 再运行 `npm test`。完整流程见 [GitHub Actions](.github/workflows/check.yml)。
 - 本地预览先停止开发服务，再执行 `npm run build` 和 `npm run preview`。预览命令会同时启动 Vite 和 API。若需变更 API 端口，可在启动时指定 `PORT`。
