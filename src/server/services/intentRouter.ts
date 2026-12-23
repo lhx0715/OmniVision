@@ -47,7 +47,7 @@ const KNOWN_ITEMS = [
 ]
 
 // 人物特征关键词
-const HUMAN_KEYWORDS = ['谁', '人物', '创始人', 'ceo', 'ceo', '老板', '作者', '人物', '个人', '生平', '传记', '是谁']
+const HUMAN_KEYWORDS = ['谁', '人物', '创始人', 'ceo', '老板', '作者', '个人', '生平', '传记', '是谁']
 // 事件特征关键词
 const EVENT_KEYWORDS = ['事件', '现象', '危机', '革命', '运动', '战争', '冲突', '浪潮', '历史', '经过', '怎么回事', '爆发']
 // 物品特征关键词
@@ -113,8 +113,14 @@ export function getClarifyOptions(query: string): ClarifyOption[] {
   const q = normalize(query)
 
   // 针对特定模糊词给出定制化选项
-  if (q.includes('苹果')) {
+  if (q.includes('苹果') || q === 'apple') {
     return [
+      {
+        label: '苹果（水果）',
+        entityType: 'ITEM',
+        description: '苹果的品种、栽培与食用价值',
+        searchQuery: '苹果 水果',
+      },
       {
         label: '苹果公司 / iPhone 等产品',
         entityType: 'ITEM',
@@ -233,20 +239,21 @@ export function getClarifyOptions(query: string): ClarifyOption[] {
 /**
  * 异步获取澄清选项（LLM 优先，失败回退到关键词规则）
  */
-export async function getClarifyOptionsAsync(query: string): Promise<ClarifyOption[]> {
+export async function getClarifyOptionsAsync(query: string, signal?: AbortSignal): Promise<ClarifyOption[]> {
   if (hasLLM()) {
     try {
-      const result = await clarifyOptionsWithLLM(query)
+      const result = await clarifyOptionsWithLLM(query, signal)
       if (result && result.isAmbiguous && result.options.length >= 2) {
         return result.options
       }
       if (result && !result.isAmbiguous) {
         // 矛盾场景：classifyIntentAsync 判定需澄清，但消歧器判定不歧义
         // 不返回空数组（否则前端 ClarifyPanel 显示空界面），回退到通用三选项保证可用性
-        console.warn('[intentRouter] 分类器与消歧器判断矛盾，回退通用选项:', query)
+        console.warn('[intentRouter] 分类结果不一致，回退通用选项')
         return getClarifyOptions(query)
       }
     } catch (err) {
+      signal?.throwIfAborted()
       console.warn('[intentRouter] LLM 消歧失败，回退到规则:', (err as Error).message)
     }
   }
@@ -259,7 +266,7 @@ export async function getClarifyOptionsAsync(query: string): Promise<ClarifyOpti
  * 2. 未命中且有 LLM → 用 LLM 做零样本分类
  * 3. 都没有 → 返回 null（触发澄清流程）
  */
-export async function classifyIntentAsync(query: string): Promise<EntityType | null> {
+export async function classifyIntentAsync(query: string, signal?: AbortSignal): Promise<EntityType | null> {
   // ① 关键词快速路径（0ms）
   const fastResult = classifyIntent(query)
   if (fastResult) return fastResult
@@ -267,8 +274,9 @@ export async function classifyIntentAsync(query: string): Promise<EntityType | n
   // ② LLM 兜底
   if (hasLLM()) {
     try {
-      return await classifyIntentWithLLM(query)
+      return await classifyIntentWithLLM(query, signal)
     } catch (err) {
+      signal?.throwIfAborted()
       console.warn('[intentRouter] LLM 分类失败，回退到澄清:', (err as Error).message)
     }
   }

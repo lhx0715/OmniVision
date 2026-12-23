@@ -1,8 +1,8 @@
-import { Router, type Request, type Response } from 'express'
-import { extractUserId } from '../services/authService.js'
+import { Router } from 'express'
+import { z } from 'zod'
+import { authenticated } from '../services/authService.js'
 import {
   createSession,
-  getSession,
   listSessions,
   updateSession,
   deleteSession,
@@ -10,126 +10,103 @@ import {
   deleteStep,
 } from '../services/exploreGraph.js'
 import { discoverAndMerge } from '../services/relationDiscovery.js'
+import { hasLLM } from '../services/llmEngine.js'
+import { entitySchema, withEventStream } from '../services/eventStream.js'
 import type { EntityType } from '@shared/types.js'
 
 const router = Router()
+const titleSchema = z.string().trim().min(1).max(255)
+const sessionSchema = z.object({
+  title: titleSchema.optional(),
+  seedLabel: titleSchema,
+  seedEntityType: entitySchema.nullish(),
+  seedFrom: z.string().trim().max(255).optional(),
+})
+const updateSchema = z.object({
+  title: titleSchema.optional(),
+  status: z.enum(['active', 'archived']).optional(),
+})
 
-function requireAuth(req: Request, res: Response, next: () => void): void {
-  const userId = extractUserId(req.headers.authorization)
-  if (!userId) {
-    res.status(401).json({ success: false, error: '请先登录' })
-    return
-  }
-  ;(req as any).userId = userId
-  next()
-}
-
-router.use(requireAuth)
-
-router.get('/sessions', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
+router.get('/sessions', authenticated(async (_req, res, userId) => {
   const sessions = await listSessions(userId)
   res.json({ success: true, sessions })
-})
+}))
 
-router.post('/sessions', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  const { title, seedLabel, seedEntityType, seedFrom } = req.body ?? {}
-
-  if (!seedLabel || typeof seedLabel !== 'string' || !seedLabel.trim()) {
-    res.status(400).json({ success: false, error: 'seedLabel 不能为空' })
+router.post('/sessions', authenticated(async (req, res, userId) => {
+  const parsed = sessionSchema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ success: false, error: '请填写有效的探索主题' })
     return
   }
 
-  try {
-    const session = await createSession(userId, {
-      title,
-      seedLabel: seedLabel.trim(),
-      seedEntityType: seedEntityType || null,
-      seedFrom: seedFrom || 'manual',
-    })
-    res.json({ success: true, session })
-  } catch (err) {
-    res.status(500).json({ success: false, error: (err as Error).message })
-  }
-})
+  const session = await createSession(userId, { ...parsed.data, seedLabel: parsed.data.seedLabel })
+  res.json({ success: true, session })
+}))
 
-router.get('/sessions/:id', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  const sessionId = req.params.id
-  const data = await getSessionGraph(userId, sessionId)
-
+router.get('/sessions/:id', authenticated(async (req, res, userId) => {
+  const data = await getSessionGraph(userId, req.params.id)
   if (!data.session) {
     res.status(404).json({ success: false, error: '会话不存在' })
     return
   }
-
   res.json({ success: true, ...data })
-})
+}))
 
-router.patch('/sessions/:id', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  const sessionId = req.params.id
-  const { title, status } = req.body ?? {}
-
-  if (status && status !== 'active' && status !== 'archived') {
-    res.status(400).json({ success: false, error: 'status 必须为 active 或 archived' })
+router.patch('/sessions/:id', authenticated(async (req, res, userId) => {
+  const parsed = updateSchema.safeParse(req.body)
+  if (!parsed.success || !Object.keys(parsed.data).length) {
+    res.status(400).json({ success: false, error: '请提供有效的会话标题或状态' })
     return
   }
-
-  const ok = await updateSession(userId, sessionId, { title, status })
+  const ok = await updateSession(userId, req.params.id, parsed.data)
   if (!ok) {
     res.status(404).json({ success: false, error: '会话不存在或无更新' })
     return
   }
   res.json({ success: true })
-})
+}))
 
-router.delete('/sessions/:id', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  const sessionId = req.params.id
-  const ok = await deleteSession(userId, sessionId)
+router.delete('/sessions/:id', authenticated(async (req, res, userId) => {
+  const ok = await deleteSession(userId, req.params.id)
   if (!ok) {
     res.status(404).json({ success: false, error: '会话不存在' })
     return
   }
   res.json({ success: true })
-})
+}))
 
-router.delete('/sessions/:id/steps/:index', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
+router.delete('/sessions/:id/steps/:index', authenticated(async (req, res, userId) => {
   const sessionId = req.params.id
-  const stepIndex = parseInt(req.params.index, 10)
-
-  if (Number.isNaN(stepIndex) || stepIndex < 1) {
-    res.status(400).json({ success: false, error: '步数必须为 >= 1 的整数' })
+  const stepIndex = Number(req.params.index)
+  if (!Number.isInteger(stepIndex) || stepIndex < 1 || stepIndex > 2147483647) {
+    res.status(400).json({ success: false, error: '步数必须为正整数' })
     return
   }
 
-  try {
-    const ok = await deleteStep(userId, sessionId, stepIndex)
-    if (!ok) {
-      res.status(404).json({ success: false, error: '该步不存在' })
-      return
-    }
-    const data = await getSessionGraph(userId, sessionId)
-    res.json({ success: true, ...data })
-  } catch (err) {
-    res.status(500).json({ success: false, error: (err as Error).message })
+  const ok = await deleteStep(userId, sessionId, stepIndex)
+  if (!ok) {
+    res.status(404).json({ success: false, error: '该步不存在' })
+    return
   }
-})
+  const data = await getSessionGraph(userId, sessionId)
+  res.json({ success: true, ...data })
+}))
 
-router.post('/sessions/:id/ask', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
+router.post('/sessions/:id/ask', authenticated(async (req, res, userId) => {
   const sessionId = req.params.id
   const { targetNodeId, question } = req.body ?? {}
-
-  if (!targetNodeId || typeof targetNodeId !== 'string') {
-    res.status(400).json({ success: false, error: 'targetNodeId 不能为空' })
+  if (typeof targetNodeId !== 'string' || !targetNodeId) {
+    res.status(400).json({ success: false, error: '请选择目标节点' })
     return
   }
-  if (!question || typeof question !== 'string' || !question.trim()) {
-    res.status(400).json({ success: false, error: 'question 不能为空' })
+  if (typeof question !== 'string' || !question.trim() || question.length > 1000) {
+    res.status(400).json({ success: false, error: '请输入 1 至 1000 个字符的问题' })
+    return
+  }
+  if (!hasLLM()) {
+    await withEventStream(res, async emit => {
+      emit({ error: true, message: '图谱追问需要配置实时检索模型。' })
+    })
     return
   }
 
@@ -139,7 +116,8 @@ router.post('/sessions/:id/ask', async (req: Request, res: Response): Promise<vo
     return
   }
 
-  const targetNode = nodes.find((n) => n.id === targetNodeId)
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const targetNode = byId.get(targetNodeId)
   if (!targetNode) {
     res.status(404).json({ success: false, error: '目标节点不存在' })
     return
@@ -147,42 +125,12 @@ router.post('/sessions/:id/ask', async (req: Request, res: Response): Promise<vo
 
   const targetEntityType = (targetNode.entityType || 'ITEM') as EntityType
   const neighborLabels = edges
-    .filter((e) => e.fromNodeId === targetNodeId || e.toNodeId === targetNodeId)
-    .map((e) => {
-      const otherId = e.fromNodeId === targetNodeId ? e.toNodeId : e.fromNodeId
-      return nodes.find((n) => n.id === otherId)?.label
-    })
-    .filter((l): l is string => Boolean(l))
+    .filter(e => e.fromNodeId === targetNodeId || e.toNodeId === targetNodeId)
+    .map(e => byId.get(e.fromNodeId === targetNodeId ? e.toNodeId : e.fromNodeId)?.label)
+    .filter((label): label is string => Boolean(label))
 
-  res.setHeader('Content-Type', 'text/event-stream')
-  res.setHeader('Cache-Control', 'no-cache')
-  res.setHeader('Connection', 'keep-alive')
-  res.setHeader('X-Accel-Buffering', 'no')
-  res.flushHeaders?.()
-
-  let closed = false
-  const onClose = () => {
-    closed = true
-  }
-  res.on('close', onClose)
-
-  const safeWrite = (data: unknown): boolean => {
-    if (closed || res.writableEnded) return false
-    res.write(`data: ${JSON.stringify(data)}\n\n`)
-    return true
-  }
-
-  const heartbeat = setInterval(() => {
-    if (!closed && !res.writableEnded) {
-      res.write(': keepalive\n\n')
-    }
-  }, 2000)
-
-  try {
-    const stepIndex = session.stepCount + 1
-
-    safeWrite({ stage: 'planning', step: stepIndex })
-
+  await withEventStream(res, async emit => {
+    const step = session.stepCount + 1
     const result = await discoverAndMerge(
       userId,
       sessionId,
@@ -190,48 +138,16 @@ router.post('/sessions/:id/ask', async (req: Request, res: Response): Promise<vo
       targetNode.label,
       targetEntityType,
       question.trim(),
-      stepIndex,
+      step,
       neighborLabels,
       (stage, data) => {
-        if (closed) return
-        if (stage === 'newNode') {
-          safeWrite({ newNode: data })
-        } else if (stage === 'newEdge') {
-          safeWrite({ newEdge: data })
-        } else {
-          safeWrite({ stage, step: stepIndex, ...(data ? { data } : {}) })
-        }
+        if (stage === 'newNode' || stage === 'newEdge') emit({ [stage]: data })
+        else emit({ stage, step, data })
       },
     )
-
-    clearInterval(heartbeat)
-
-    safeWrite({
-      stepSummary: result.answerSummary,
-      sources: result.sources,
-      step: stepIndex,
-    })
-
-    if (!closed) {
-      safeWrite({
-        done: true,
-        step: stepIndex,
-        addedNodes: result.addedNodes.length,
-        addedEdges: result.addedEdges.length,
-      })
-    }
-  } catch (err) {
-    clearInterval(heartbeat)
-    const message = err instanceof Error ? err.message : '关系发现失败'
-    console.error('[explore/ask] 失败:', message)
-    if (!closed) {
-      safeWrite({ error: true, message })
-    }
-  } finally {
-    if (!res.writableEnded) {
-      res.end()
-    }
-  }
-})
+    emit({ stepSummary: result.answerSummary, sources: result.sources, step })
+    emit({ done: true, step, addedNodes: result.addedNodes.length, addedEdges: result.addedEdges.length })
+  })
+}))
 
 export default router

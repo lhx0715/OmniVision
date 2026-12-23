@@ -21,41 +21,34 @@ export function loadArchive(): ArchiveEntry[] {
     return parsed.filter(
       (e): e is ArchiveEntry =>
         e &&
-        typeof e.query === 'string' &&
-        typeof e.timestamp === 'number' &&
+        typeof e.query === 'string' && e.query.trim().length > 0 && e.query.length <= 404 &&
+        Number.isFinite(e.timestamp) &&
         (e.engineMode === 'live' || e.engineMode === 'mock') &&
         (e.entityType === null || e.entityType === 'HUMAN' || e.entityType === 'EVENT' || e.entityType === 'ITEM'),
-    );
+    ).slice(0, MAX_ENTRIES);
   } catch {
     return [];
   }
 }
 
-/** 写入档案条目：去重（相同 query 只保留最新），超过 MAX_ENTRIES 删除最旧 */
-export function saveArchiveEntry(entry: ArchiveEntry): void {
-  if (typeof window === 'undefined') return;
+function write(entries: ArchiveEntry[]): boolean {
   try {
-    const list = loadArchive();
-    // 去重：移除相同 query 的旧条目
-    const filtered = list.filter((e) => e.query !== entry.query);
-    // 新条目置于顶部（最新在前）
-    const next = [entry, ...filtered];
-    // 限制最大数量
-    const trimmed = next.length > MAX_ENTRIES ? next.slice(0, MAX_ENTRIES) : next;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+    if (entries.length) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+    else window.localStorage.removeItem(STORAGE_KEY);
+    window.dispatchEvent(new Event('omnivision:archive'));
+    return true;
   } catch {
-    // localStorage 写入失败（隐私模式 / 配额已满）— 静默忽略
+    return false;
   }
 }
 
-/** 清空全部档案 */
-export function clearArchive(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // 静默忽略
-  }
+export function saveArchiveEntry(entry: ArchiveEntry): boolean {
+  const others = loadArchive().filter(e => e.query !== entry.query);
+  return write([entry, ...others].slice(0, MAX_ENTRIES));
+}
+
+export function clearArchive(query?: string): boolean {
+  return write(query === undefined ? [] : loadArchive().filter(e => e.query !== query));
 }
 
 /** 将时间戳格式化为相对时间字符串 */

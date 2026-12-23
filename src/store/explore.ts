@@ -6,6 +6,9 @@
  */
 import { create } from 'zustand'
 import { authFetch } from './auth'
+import { accountError, accountJson } from '@/lib/accountApi'
+import { isWebLink } from '@/lib/utils'
+import { postSse, streamError } from '@/lib/postSse'
 
 // ===== 类型 =====
 
@@ -97,9 +100,23 @@ interface ExploreStore {
   addEdge: (edge: ExpEdge) => void
 }
 
-export const useExploreStore = create<ExploreStore>((set, get) => ({
-  sessions: [],
-  sessionsLoading: false,
+interface SessionGraph {
+  session: ExpSession
+  nodes: ExpNode[]
+  edges: ExpEdge[]
+  steps: ExpStep[]
+}
+
+interface ExplorationEvent {
+  stage?: AskStage
+  newNode?: Pick<ExpNode, 'id' | 'label' | 'entityType'> & { createdByStep?: number }
+  newEdge?: { id: string; fromId: string; toId: string; relation: string }
+  stepSummary?: string
+  sources?: ExpStep['sources']
+  done?: boolean
+}
+
+const emptyGraph = {
   currentSession: null,
   nodes: [],
   edges: [],
@@ -111,273 +128,191 @@ export const useExploreStore = create<ExploreStore>((set, get) => ({
   lastAnswerSummary: null,
   lastSources: [],
   error: null,
+}
+
+function sessionPath(id: string) {
+  return `/api/explore/sessions/${encodeURIComponent(id)}`
+}
+
+function graphFields(graph: SessionGraph) {
+  return { currentSession: graph.session, nodes: graph.nodes, edges: graph.edges, steps: graph.steps }
+}
+
+let listRequest: AbortController | null = null
+let graphRequest: AbortController | null = null
+
+function beginGraphRequest() {
+  graphRequest?.abort()
+  graphRequest = new AbortController()
+  return graphRequest.signal
+}
+
+export const useExploreStore = create<ExploreStore>((set, get) => ({
+  sessions: [],
+  sessionsLoading: false,
+  ...emptyGraph,
 
   loadSessions: async () => {
-    set({ sessionsLoading: true, error: null })
+    listRequest?.abort()
+    listRequest = new AbortController()
+    const { signal } = listRequest
+    set({ sessions: [], sessionsLoading: true, error: null })
     try {
-      const res = await authFetch('/api/explore/sessions')
-      if (res.ok) {
-        const data = await res.json()
-        set({ sessions: data.sessions || [], sessionsLoading: false })
-      } else {
-        set({ sessionsLoading: false, error: '加载会话列表失败' })
-      }
-    } catch {
-      set({ sessionsLoading: false, error: '网络异常' })
+      const { sessions } = await accountJson<{ sessions: ExpSession[] }>('/api/explore/sessions', { signal })
+      if (!signal.aborted) set({ sessions })
+    } catch (error) {
+      if (!signal.aborted) set({ error: accountError(error) })
+    } finally {
+      if (!signal.aborted) set({ sessionsLoading: false })
     }
   },
 
   createSession: async (opts) => {
+    set({ error: null })
+    const signal = beginGraphRequest()
     try {
-      const res = await authFetch('/api/explore/sessions', {
+      const { session } = await accountJson<{ session: ExpSession }>('/api/explore/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(opts),
+        signal,
       })
-      if (res.ok) {
-        const data = await res.json()
-        const session = data.session as ExpSession
-        set((s) => ({ sessions: [session, ...s.sessions] }))
-        return session
-      }
-      set({ error: '创建会话失败' })
-      return null
-    } catch {
-      set({ error: '网络异常' })
+      if (signal.aborted) return null
+      set(s => ({ sessions: [session, ...s.sessions] }))
+      return session
+    } catch (error) {
+      if (!signal.aborted) set({ error: accountError(error) })
       return null
     }
   },
 
-  loadSession: async (sessionId) => {
+  loadSession: async (id) => {
+    const signal = beginGraphRequest()
+    set(emptyGraph)
+    try {
+      const graph = await accountJson<SessionGraph>(sessionPath(id), { signal })
+      if (!signal.aborted) set(graphFields(graph))
+    } catch (error) {
+      if (!signal.aborted) set({ error: accountError(error) })
+    }
+  },
+
+  updateSession: async (id, opts) => {
     set({ error: null })
     try {
-      const res = await authFetch(`/api/explore/sessions/${sessionId}`)
-      if (res.ok) {
-        const data = await res.json()
-        set({
-          currentSession: data.session,
-          nodes: data.nodes || [],
-          edges: data.edges || [],
-          steps: data.steps || [],
-          selectedNodeId: null,
-          backtrackStep: null,
-          lastAnswerSummary: null,
-          lastSources: [],
-        })
-      } else {
-        set({ error: '加载会话失败' })
-      }
-    } catch {
-      set({ error: '网络异常' })
-    }
-  },
-
-  updateSession: async (sessionId, opts) => {
-    try {
-      const res = await authFetch(`/api/explore/sessions/${sessionId}`, {
+      await accountJson(sessionPath(id), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(opts),
       })
-      if (res.ok) {
-        // 更新本地状态
-        set((s) => ({
-          sessions: s.sessions.map((sess) =>
-            sess.id === sessionId ? { ...sess, ...opts } : sess,
-          ),
-          currentSession: s.currentSession?.id === sessionId
-            ? { ...s.currentSession, ...opts }
-            : s.currentSession,
-        }))
-      }
-    } catch {
-      set({ error: '网络异常' })
+      set(s => ({
+        sessions: s.sessions.map(session => session.id === id ? { ...session, ...opts } : session),
+        currentSession: s.currentSession?.id === id ? { ...s.currentSession, ...opts } : s.currentSession,
+      }))
+    } catch (error) {
+      set({ error: accountError(error) })
     }
   },
 
-  deleteSession: async (sessionId) => {
+  deleteSession: async (id) => {
+    set({ error: null })
     try {
-      const res = await authFetch(`/api/explore/sessions/${sessionId}`, { method: 'DELETE' })
-      if (res.ok) {
-        set((s) => ({
-          sessions: s.sessions.filter((sess) => sess.id !== sessionId),
-          currentSession: s.currentSession?.id === sessionId ? null : s.currentSession,
-        }))
-      }
-    } catch {
-      set({ error: '网络异常' })
+      await accountJson(sessionPath(id), { method: 'DELETE' })
+      if (get().currentSession?.id === id) get().reset()
+      set(s => ({ sessions: s.sessions.filter(session => session.id !== id) }))
+    } catch (error) {
+      set({ error: accountError(error) })
     }
   },
 
   deleteStep: async (stepIndex) => {
-    const session = get().currentSession
-    if (!session) return
+    const { currentSession, askLoading } = get()
+    if (!currentSession) return
+    if (askLoading) {
+      set({ error: '请等待本次追问完成再回退。' })
+      return
+    }
+    set({ error: null })
+    const signal = beginGraphRequest()
     try {
-      const res = await authFetch(`/api/explore/sessions/${session.id}/steps/${stepIndex}`, {
-        method: 'DELETE',
+      const graph = await accountJson<SessionGraph>(`${sessionPath(currentSession.id)}/steps/${stepIndex}`, {
+        method: 'DELETE', signal,
       })
-      if (res.ok) {
-        const data = await res.json()
-        set({
-          nodes: data.nodes || [],
-          edges: data.edges || [],
-          steps: data.steps || [],
-          currentSession: data.session,
-          backtrackStep: null,
-        })
-      }
-    } catch {
-      set({ error: '网络异常' })
+      if (!signal.aborted) set({ ...emptyGraph, ...graphFields(graph) })
+    } catch (error) {
+      if (!signal.aborted) set({ error: accountError(error) })
     }
   },
 
-  setSelectedNode: (nodeId) => set({ selectedNodeId: nodeId }),
-  setBacktrackStep: (step) => set({ backtrackStep: step }),
-  setAskStage: (stage) => set({ askStage: stage }),
-  setError: (err) => set({ error: err }),
+  setSelectedNode: selectedNodeId => set({ selectedNodeId }),
+  setBacktrackStep: step => set(state => {
+    const selected = state.nodes.find(node => node.id === state.selectedNodeId)
+    return {
+      backtrackStep: step,
+      selectedNodeId: step !== null && selected && selected.createdByStep > step ? null : state.selectedNodeId,
+    }
+  }),
+  setAskStage: askStage => set({ askStage }),
+  setError: error => set({ error }),
+  reset: () => {
+    graphRequest?.abort()
+    listRequest?.abort()
+    set({ ...emptyGraph, sessionsLoading: false })
+  },
 
-  reset: () =>
+  addNode: node => set(s => s.nodes.some(n => n.id === node.id) ? s : { nodes: [...s.nodes, node] }),
+  addEdge: edge => set(s => s.edges.some(e => e.id === edge.id) ? s : { edges: [...s.edges, edge] }),
+
+  askRelation: async (id, targetNodeId, question) => {
+    const { currentSession, askLoading, nodes, edges } = get()
+    if (askLoading || currentSession?.id !== id || !question.trim()) return
+    const signal = beginGraphRequest()
+    const step = currentSession.stepCount + 1
+    const path = sessionPath(id)
     set({
-      currentSession: null,
-      nodes: [],
-      edges: [],
-      steps: [],
-      selectedNodeId: null,
-      backtrackStep: null,
-      askStage: null,
-      askLoading: false,
-      lastAnswerSummary: null,
-      lastSources: [],
-      error: null,
-    }),
-
-  addNode: (node) =>
-    set((s) => {
-      if (s.nodes.some((n) => n.id === node.id)) return s
-      return { nodes: [...s.nodes, node] }
-    }),
-
-  addEdge: (edge) =>
-    set((s) => {
-      if (s.edges.some((e) => e.id === edge.id)) return s
-      return { edges: [...s.edges, edge] }
-    }),
-
-  askRelation: async (sessionId, targetNodeId, question) => {
-    set({ askLoading: true, askStage: 'planning', error: null, lastAnswerSummary: null, lastSources: [] })
-
+      askLoading: true, askStage: 'planning', backtrackStep: null, error: null,
+      lastAnswerSummary: null, lastSources: [],
+    })
+    let complete = false
     try {
-      const res = await authFetch(`/api/explore/sessions/${sessionId}/ask`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetNodeId, question }),
-      })
-
-      if (!res.ok || !res.body) {
-        set({ askLoading: false, askStage: null, error: '追问请求失败' })
-        return
-      }
-
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-
-        // 按 SSE 双换行分割事件
-        const events = buffer.split('\n\n')
-        buffer = events.pop() || ''
-
-        for (const evtStr of events) {
-          const line = evtStr.trim()
-          if (!line || line.startsWith(':')) continue // 注释/心跳
-          if (!line.startsWith('data:')) continue
-          const jsonStr = line.slice(5).trim()
-          try {
-            const evt = JSON.parse(jsonStr)
-            handleSSEEvent(evt, set, get)
-          } catch {
-            /* 忽略解析失败 */
-          }
+      await postSse<ExplorationEvent>(`${path}/ask`, { targetNodeId, question }, signal, event => {
+        if (event.stage) set({ askStage: event.stage })
+        if (event.newNode) {
+          const node = event.newNode
+          get().addNode({
+            id: node.id, label: node.label, entityType: node.entityType, createdByStep: node.createdByStep ?? step,
+            x: null, y: null, meta: null,
+          })
         }
+        if (event.newEdge) {
+          const { id, fromId, toId, relation } = event.newEdge
+          get().addEdge({ id, fromNodeId: fromId, toNodeId: toId, relation, createdByStep: step })
+        }
+        if (event.stepSummary !== undefined) {
+          set({ lastAnswerSummary: event.stepSummary, lastSources: (event.sources ?? []).filter(source => isWebLink(source.url)) })
+        }
+      }, 60_000, authFetch)
+      if (signal.aborted) return
+      complete = true
+      // 仅同步服务端确认后的图和步数，保留用户选择、刚生成的摘要及来源。
+      const graph = await accountJson<SessionGraph>(path, { signal })
+      if (!signal.aborted) {
+        const selected = get().selectedNodeId
+        set({
+          ...graphFields(graph),
+          askStage: 'done',
+          selectedNodeId: graph.nodes.some(n => n.id === selected) ? selected : null,
+        })
       }
-
-      set({ askLoading: false })
-    } catch (err) {
-      set({ askLoading: false, askStage: null, error: (err as Error).message })
+    } catch (error) {
+      if (signal.aborted) return
+      if (complete) {
+        set({ askStage: 'done', error: '追问已完成，但最新图谱未能同步。请重新加载。' })
+      } else {
+        set({ nodes, edges, error: streamError(error), askStage: null, lastAnswerSummary: null, lastSources: [] })
+      }
+    } finally {
+      if (!signal.aborted) set({ askLoading: false })
     }
   },
 }))
-
-// ===== SSE 事件处理 =====
-
-function handleSSEEvent(
-  evt: any,
-  set: (fn: (s: ExploreStore) => Partial<ExploreStore>) => void,
-  get: () => ExploreStore,
-) {
-  // 阶段事件
-  if (evt.stage) {
-    set(() => ({ askStage: evt.stage as AskStage }))
-    return
-  }
-
-  // 新节点
-  if (evt.newNode) {
-    const n = evt.newNode
-    const node: ExpNode = {
-      id: n.id,
-      label: n.label,
-      entityType: n.entityType,
-      createdByStep: n.createdByStep ?? get().steps.length + 1,
-      x: null,
-      y: null,
-      meta: null,
-    }
-    get().addNode(node)
-    return
-  }
-
-  // 新边
-  if (evt.newEdge) {
-    const e = evt.newEdge
-    const edge: ExpEdge = {
-      id: e.id,
-      fromNodeId: e.fromId,
-      toNodeId: e.toId,
-      relation: e.relation,
-      createdByStep: get().steps.length + 1,
-    }
-    get().addEdge(edge)
-    return
-  }
-
-  // step 摘要 + 来源
-  if (evt.stepSummary !== undefined) {
-    set(() => ({
-      lastAnswerSummary: evt.stepSummary,
-      lastSources: evt.sources || [],
-    }))
-    return
-  }
-
-  // 完成事件
-  if (evt.done) {
-    // 重新加载会话以获取最新 steps 列表 + 计数
-    const session = get().currentSession
-    if (session) {
-      get().loadSession(session.id)
-    }
-    set(() => ({ askStage: 'done', askLoading: false }))
-    return
-  }
-
-  // 错误
-  if (evt.error) {
-    set(() => ({ error: evt.message, askStage: null, askLoading: false }))
-    return
-  }
-}

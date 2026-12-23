@@ -1,26 +1,28 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ReactFlow, {
-  type Node, type Edge, type NodeMouseHandler,
+  type NodeMouseHandler,
   Background, Controls, MiniMap,
-  Position,
-  Handle,
-  useStore,
 } from 'reactflow';
 import {
   ArrowLeft, Network, Loader2, ShieldAlert,
   Circle, Share2, Users, Zap, Search,
   Layers, Eye, EyeOff, ShieldBan, X,
 } from 'lucide-react';
-import { useAuthStore, authFetch } from '@/store/auth';
+import { useAuthStore } from '@/store/auth';
+import { accountJson, accountError } from '@/lib/accountApi';
+import { ENTITY_COLORS, ENTITY_LABELS, RELATION_COLORS, knowledgeGraph } from '@/lib/knowledgeGraph';
+import { FloatingEdge, EntityNode, GraphViewport } from '@/components/KnowledgeGraphElements';
 import { cn } from '@/lib/utils';
 import NodeDetailDialog from '@/components/NodeDetailDialog';
 import UserMenu from '@/components/UserMenu';
+import GraphEvidence from '@/components/GraphEvidence';
 import 'reactflow/dist/style.css';
 
 // ===== 类型 =====
 
 interface GraphNode {
+  cardIds?: string[];
   id: string;
   label: string;
   entityType: string | null;
@@ -40,266 +42,6 @@ interface GraphEdge {
 }
 
 type DepthMode = '1' | '2' | 'all';
-
-// ===== 实体类型配色 =====
-
-const ENTITY_COLORS: Record<string, string> = {
-  HUMAN: '#10b981',
-  EVENT: '#06b6d4',
-  ITEM: '#f59e0b',
-  null: '#71717a',
-};
-
-const ENTITY_LABELS: Record<string, string> = {
-  HUMAN: '人物',
-  EVENT: '事件',
-  ITEM: '事物',
-  null: '未分类',
-};
-
-const RELATION_COLORS: Record<string, string> = {
-  gameplay: '#8b5cf6',
-  darkside: '#f43f5e',
-  timeline: '#06b6d4',
-  llm: '#f59e0b', // LLM 语义抽取的关系（人-人/人-事等）
-};
-
-// ===== 邻接表 =====
-
-interface AdjEntry {
-  neighbors: string[];
-  edges: GraphEdge[];
-}
-
-function buildAdjacency(nodes: GraphNode[], edges: GraphEdge[]): Map<string, AdjEntry> {
-  const map = new Map<string, AdjEntry>();
-  for (const n of nodes) map.set(n.id, { neighbors: [], edges: [] });
-  for (const e of edges) {
-    const s = map.get(e.source);
-    const t = map.get(e.target);
-    if (s) { s.neighbors.push(e.target); s.edges.push(e); }
-    if (t) { t.neighbors.push(e.source); t.edges.push(e); }
-  }
-  return map;
-}
-
-// ===== BFS 计算从种子节点出发 N 跳内的节点集合 =====
-
-function bfsReachable(
-  adjacency: Map<string, AdjEntry>,
-  seeds: string[],
-  maxDepth: number,
-): Set<string> {
-  const visited = new Set<string>();
-  const queue: { id: string; depth: number }[] = seeds.map((s) => ({ id: s, depth: 0 }));
-  while (queue.length > 0) {
-    const { id, depth } = queue.shift()!;
-    if (visited.has(id)) continue;
-    visited.add(id);
-    if (depth >= maxDepth) continue;
-    const entry = adjacency.get(id);
-    if (entry) {
-      for (const nb of entry.neighbors) {
-        if (!visited.has(nb)) queue.push({ id: nb, depth: depth + 1 });
-      }
-    }
-  }
-  return visited;
-}
-
-// ===== 自定义浮动边（直线 + 荧光发光 + 关系标签）=====
-
-interface FloatingEdgeProps {
-  id: string;
-  source: string;
-  target: string;
-  style?: React.CSSProperties;
-  label?: React.ReactNode;
-  labelStyle?: React.CSSProperties;
-  labelBgStyle?: React.CSSProperties;
-}
-
-function FloatingEdge({
-  id,
-  source,
-  target,
-  style = {},
-  label,
-  labelStyle = {},
-  labelBgStyle = {},
-}: FloatingEdgeProps) {
-  const nodeInternals = useStore((store) => store.nodeInternals);
-
-  const sourceNode = nodeInternals.get(source);
-  const targetNode = nodeInternals.get(target);
-
-  if (!sourceNode || !targetNode) return null;
-
-  const sourceX = sourceNode.position.x + (sourceNode.width || 40) / 2;
-  const sourceY = sourceNode.position.y + (sourceNode.height || 40) / 2;
-  const targetX = targetNode.position.x + (targetNode.width || 28) / 2;
-  const targetY = targetNode.position.y + (targetNode.height || 28) / 2;
-
-  const dx = targetX - sourceX;
-  const dy = targetY - sourceY;
-  const angle = Math.atan2(dy, dx);
-
-  // 让线段从节点边缘出发，而非中心
-  const srcR = (sourceNode.data as { isFocused?: boolean })?.isFocused ? 32 : 16;
-  const tgtR = 14;
-  const sx = sourceX + Math.cos(angle) * srcR;
-  const sy = sourceY + Math.sin(angle) * srcR;
-  const tx = targetX - Math.cos(angle) * tgtR;
-  const ty = targetY - Math.sin(angle) * tgtR;
-
-  const midX = (sx + tx) / 2;
-  const midY = (sy + ty) / 2;
-
-  const color = (style as { stroke?: string })?.stroke || '#8b5cf6';
-  const pathD = `M ${sx} ${sy} L ${tx} ${ty}`;
-  const filterId = `glow-${id}`;
-  const gradId = `grad-${id}`;
-
-  return (
-    <g>
-      <defs>
-        <filter id={filterId} x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="3" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-        <linearGradient id={gradId} x1={sx} y1={sy} x2={tx} y2={ty} gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={color} stopOpacity="0.95" />
-          <stop offset="50%" stopColor={color} stopOpacity="0.55" />
-          <stop offset="100%" stopColor={color} stopOpacity="0.9" />
-        </linearGradient>
-      </defs>
-
-      {/* 外层荧光辉光 */}
-      <path
-        d={pathD}
-        fill="none"
-        stroke={color}
-        strokeWidth={6}
-        strokeLinecap="round"
-        opacity={0.18}
-        filter={`url(#${filterId})`}
-      />
-      {/* 主线段 */}
-      <path
-        d={pathD}
-        fill="none"
-        stroke={`url(#${gradId})`}
-        strokeWidth={1.5}
-        strokeLinecap="round"
-      />
-      {/* 终点亮点 */}
-      <circle cx={tx} cy={ty} r={3} fill={color}>
-        <animate attributeName="r" values="2.5;4;2.5" dur="2.4s" repeatCount="indefinite" />
-      </circle>
-
-      {/* 关系标签 */}
-      {label && (
-        <g>
-          <rect
-            x={midX - 26}
-            y={midY - 9}
-            width={52}
-            height={18}
-            rx={9}
-            fill="#0a0a0b"
-            fillOpacity={0.92}
-            stroke={color}
-            strokeWidth={1}
-            strokeOpacity={0.65}
-          />
-          <rect
-            x={midX - 26}
-            y={midY - 9}
-            width={52}
-            height={18}
-            rx={9}
-            fill={color}
-            fillOpacity={0.08}
-          />
-          <text
-            x={midX}
-            y={midY + 3.5}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fill="#fafafa"
-            fontSize={9}
-            fontWeight={600}
-            fontFamily="ui-monospace, monospace"
-            letterSpacing="0.3px"
-          >
-            {label}
-          </text>
-        </g>
-      )}
-    </g>
-  );
-}
-
-// ===== 自定义节点组件（三态：聚焦 / 邻居 / 暗淡）=====
-
-function EntityNode({ data }: { data: any }) {
-  const color = ENTITY_COLORS[data.entityType] || ENTITY_COLORS.null;
-  const [hovered, setHovered] = useState(false);
-
-  // 三态尺寸
-  const baseSize = data.isRoot ? 44 : 28 + Math.min(data.degree * 6, 24);
-  const size = data.isFocused
-    ? 60
-    : data.dim
-      ? Math.max(baseSize - 8, 18)
-      : baseSize;
-
-  const showLabel = data.isFocused || data.isRoot || data.degree >= 3 || hovered;
-
-  return (
-    <div
-      className="flex flex-col items-center justify-center rounded-full border-2 transition-all duration-300 cursor-pointer"
-      style={{
-        width: size,
-        height: size,
-        borderColor: data.isFocused
-          ? color
-          : data.dim
-            ? `${color}20`
-            : `${color}60`,
-        backgroundColor: data.isFocused
-          ? `${color}30`
-          : data.dim
-            ? `${color}04`
-            : `${color}08`,
-        boxShadow: data.isFocused
-          ? `0 0 28px ${color}80, 0 0 60px ${color}40`
-          : data.dim
-            ? 'none'
-            : data.isNeighbor
-              ? `0 0 12px ${color}50`
-              : `0 0 6px ${color}20`,
-        opacity: data.dim ? 0.12 : 1,
-      }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-    >
-      <Handle type="source" position={Position.Right} style={{ opacity: 0, width: 1, height: 1, pointerEvents: 'none' }} />
-      <Handle type="target" position={Position.Left} style={{ opacity: 0, width: 1, height: 1, pointerEvents: 'none' }} />
-      {showLabel ? (
-        <span
-          className="font-mono text-zinc-100 truncate max-w-[140px] px-1 text-center"
-          style={{ fontSize: data.isFocused ? 11 : data.isRoot ? 10 : 8 }}
-        >
-          {data.label}
-        </span>
-      ) : null}
-    </div>
-  );
-}
 
 const nodeTypes = { entity: EntityNode };
 const edgeTypes = { floating: FloatingEdge };
@@ -328,233 +70,36 @@ export default function Graph() {
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const loadGraph = useCallback(async () => {
+  const [revision, setRevision] = useState(0);
+  const loadGraph = () => setRevision(r => r + 1);
+  useEffect(() => {
     if (!authUser) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setLoadError(null);
-    try {
-      const res = await authFetch('/api/graph');
-      if (res.ok) {
-        const data = await res.json();
-        setAllNodes(data.nodes || []);
-        setAllEdges(data.edges || []);
-      } else {
-        setLoadError('加载图谱失败');
-      }
-    } catch {
-      setLoadError('网络异常，无法加载图谱');
-    } finally {
-      setLoading(false);
-    }
-  }, [authUser]);
-
-  useEffect(() => {
-    loadGraph();
-  }, [loadGraph]);
-
-  // ===== 邻接表 =====
-  const adjacency = useMemo(() => buildAdjacency(allNodes, allEdges), [allNodes, allEdges]);
-
-  // ===== 种子节点（root 节点）=====
-  const rootIds = useMemo(() => allNodes.filter((n) => n.isRoot).map((n) => n.id), [allNodes]);
-
-  // ===== 聚焦簇 =====
-  const focusCluster = useMemo(() => {
-    if (!focusedNodeId) return null;
-    const entry = adjacency.get(focusedNodeId);
-    if (!entry) return { id: focusedNodeId, neighbors: [] as string[], edges: [] as GraphEdge[] };
-    return { id: focusedNodeId, neighbors: entry.neighbors, edges: entry.edges };
-  }, [focusedNodeId, adjacency]);
-
-  const focusNodeIds = useMemo(
-    () => (focusCluster ? new Set([focusCluster.id, ...focusCluster.neighbors]) : null),
-    [focusCluster],
-  );
-
-  // 选中节点（由 focusedNodeId 派生，供浮动卡片使用）
-  const selectedNode = useMemo(
-    () => (focusedNodeId ? allNodes.find((n) => n.id === focusedNodeId) ?? null : null),
-    [focusedNodeId, allNodes],
-  );
-
-  // 选中节点的关联边（浮动卡片列表）
-  const selectedConnectedEdges = useMemo(() => {
-    if (!selectedNode) return [];
-    return allEdges.filter((e) => e.source === selectedNode.id || e.target === selectedNode.id);
-  }, [selectedNode, allEdges]);
-
-  // ===== 可见节点集合（depth BFS，聚焦时强制纳入聚焦簇）=====
-  const visibleIds = useMemo(() => {
-    if (allNodes.length === 0) return new Set<string>();
-    if (depth === 'all') {
-      const all = new Set(allNodes.map((n) => n.id));
-      if (focusNodeIds) for (const id of focusNodeIds) all.add(id);
-      return all;
-    }
-
-    const seeds = rootIds.length > 0 ? rootIds : allNodes.slice(0, 1).map((n) => n.id);
-    const maxBfsDepth = depth === '2' ? 2 : 1;
-    const baseReachable = bfsReachable(adjacency, seeds, maxBfsDepth);
-
-    // 聚焦簇强制可见
-    if (focusNodeIds) for (const id of focusNodeIds) baseReachable.add(id);
-    return baseReachable;
-  }, [allNodes, adjacency, rootIds, depth, focusNodeIds]);
-
-  // ===== 可见节点（过滤隐藏类型）=====
-  const visibleNodes = useMemo(
-    () => allNodes.filter((n) => visibleIds.has(n.id) && !hiddenTypes.has(n.entityType || 'null')),
-    [allNodes, visibleIds, hiddenTypes],
-  );
-
-  // ===== 可见边 =====
-  const visibleEdges = useMemo(
-    () => allEdges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)),
-    [allEdges, visibleIds],
-  );
-
-  // ===== 可见节点的分类统计 =====
-  const visibleStats = useMemo(() => {
-    const stats: Record<string, number> = {};
-    for (const n of visibleNodes) {
-      const key = n.entityType || 'null';
-      stats[key] = (stats[key] || 0) + 1;
-    }
-    return stats;
-  }, [visibleNodes]);
-
-  // ===== 节点布局：聚焦时辐射，否则环形 =====
-  const cx = 400;
-  const cy = 300;
-
-  const rfNodes: Node[] = useMemo(() => {
-    // 聚焦模式：聚焦节点居中，邻居辐射环绕；非聚焦节点保持环形原位
-    if (focusedNodeId && focusCluster) {
-      const neighborCount = focusCluster.neighbors.length;
-      const radius = Math.max(150, Math.min(220, 90 + neighborCount * 22));
-      const focusedPos = { x: cx, y: cy };
-
-      const neighborSet = new Set(focusCluster.neighbors);
-      const nodesForLayout = allNodes.filter((n) => {
-        const isFocusedNode = n.id === focusedNodeId;
-        const isNeighbor = neighborSet.has(n.id);
-        return isFocusedNode || isNeighbor || visibleIds.has(n.id);
-      });
-
-      return nodesForLayout.map((node) => {
-        const isFocused = node.id === focusedNodeId;
-        const isNeighbor = neighborSet.has(node.id);
-
-        let position = focusedPos;
-        if (isNeighbor) {
-          const neighborIdx = focusCluster.neighbors.indexOf(node.id);
-          const angle = (neighborIdx / Math.max(neighborCount, 1)) * Math.PI * 2 - Math.PI / 2;
-          position = { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius };
-        } else if (!isFocused) {
-          // 非聚焦、非邻居 → 保留原环形位置（仅暗淡）
-          const idx = allNodes.findIndex((n) => n.id === node.id);
-          const ring = Math.floor(Math.max(idx - 1, 0) / 8);
-          const angleOffset = (Math.max(idx - 1, 0) % 8) / 8 * Math.PI * 2;
-          const r = 120 + ring * 90 + Math.max(0, 5 - node.degree) * 12;
-          const angle = angleOffset + ring * 0.4;
-          position = { x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r };
-        }
-
-        return {
-          id: node.id,
-          data: {
-            label: node.label,
-            entityType: node.entityType,
-            degree: node.degree,
-            isRoot: node.isRoot,
-            isFocused,
-            isNeighbor,
-            dim: !isFocused && !isNeighbor,
-          },
-          position,
-          type: 'entity',
-          sourcePosition: Position.Right,
-          targetPosition: Position.Left,
-          style: { transition: 'transform 0.35s ease, opacity 0.35s ease' },
-        };
-      });
-    }
-
-    if (visibleNodes.length === 0) return [];
-
-    // 默认环形布局（root 居中）
-    const sorted = [...visibleNodes].sort((a, b) => {
-      if (a.isRoot && !b.isRoot) return -1;
-      if (!a.isRoot && b.isRoot) return 1;
-      return b.degree - a.degree;
+    setFocusedNodeId(null);
+    const load = async () => {
+      const data = await accountJson<{ nodes: GraphNode[]; edges: GraphEdge[] }>('/api/graph', { signal });
+      if (signal.aborted) return;
+      setAllNodes(data.nodes);
+      setAllEdges(data.edges);
+    };
+    load().catch(error => {
+      if (signal.aborted) return;
+      setAllNodes([]);
+      setAllEdges([]);
+      setLoadError(accountError(error));
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
     });
+    return () => controller.abort();
+  }, [authUser, revision]);
 
-    return sorted.map((node, i) => {
-      if (i === 0) {
-        return {
-          id: node.id,
-          data: {
-            label: node.label,
-            entityType: node.entityType,
-            degree: node.degree,
-            isRoot: node.isRoot,
-            isFocused: false,
-            isNeighbor: false,
-            dim: false,
-          },
-          position: { x: cx, y: cy },
-          type: 'entity',
-          sourcePosition: Position.Right,
-          targetPosition: Position.Left,
-          style: { transition: 'transform 0.35s ease, opacity 0.35s ease' },
-        };
-      }
+  const { visibleNodes, visibleEdges, visibleStats, selectedNode, selectedConnectedEdges, rfNodes, rfEdges } =
+    useMemo(() => knowledgeGraph(allNodes, allEdges, depth, hiddenTypes, focusedNodeId),
+      [allNodes, allEdges, depth, hiddenTypes, focusedNodeId]);
 
-      const ring = Math.floor((i - 1) / 8);
-      const angleOffset = ((i - 1) % 8) / 8 * Math.PI * 2;
-      const radius = 120 + ring * 90 + Math.max(0, 5 - node.degree) * 12;
-      const angle = angleOffset + ring * 0.4;
-
-      return {
-        id: node.id,
-        data: {
-          label: node.label,
-          entityType: node.entityType,
-          degree: node.degree,
-          isRoot: node.isRoot,
-          isFocused: false,
-          isNeighbor: false,
-          dim: false,
-        },
-        position: { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius },
-        type: 'entity',
-        sourcePosition: Position.Right,
-        targetPosition: Position.Left,
-        style: { transition: 'transform 0.35s ease, opacity 0.35s ease' },
-      };
-    });
-  }, [visibleNodes, focusedNodeId, focusCluster, allNodes, focusNodeIds, visibleIds]);
-
-  // ===== 边：全局视图不显示连线；聚焦时仅渲染主节点↔关联节点的高亮关系边 =====
-  const rfEdges: Edge[] = useMemo(() => {
-    if (!focusedNodeId) return [];
-
-    return allEdges
-      .filter((e) => e.source === focusedNodeId || e.target === focusedNodeId)
-      .map((e) => {
-        const color = RELATION_COLORS[e.sourceCardType || ''] || '#52525b';
-        return {
-          id: e.id,
-          source: e.source,
-          target: e.target,
-          label: e.label,
-          type: 'floating',
-          style: { stroke: color, strokeWidth: 1.5 },
-        };
-      });
-  }, [allEdges, focusedNodeId]);
-
-  // ===== 节点点击：切换聚焦 =====
   const onNodeClick: NodeMouseHandler = useCallback((_, node) => {
     setFocusedNodeId((prev) => (prev === node.id ? null : node.id));
   }, []);
@@ -567,11 +112,11 @@ export default function Graph() {
   // ===== ESC：退出聚焦 =====
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFocusedNodeId(null);
+      if (e.key === 'Escape' && !detailOpen) setFocusedNodeId(null);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, []);
+  }, [detailOpen]);
 
   // ===== 切换深度时退出聚焦 =====
   const handleDepthChange = useCallback((d: DepthMode) => {
@@ -581,6 +126,7 @@ export default function Graph() {
 
   // ===== 切换实体类型筛选 =====
   const toggleType = useCallback((type: string) => {
+    setFocusedNodeId(null);
     setHiddenTypes((prev) => {
       const next = new Set(prev);
       if (next.has(type)) next.delete(type);
@@ -601,7 +147,7 @@ export default function Graph() {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
     return allNodes
-      .filter((n) => n.label.toLowerCase().includes(q))
+      .filter((n) => !hiddenTypes.has(n.entityType || 'null') && n.label.toLowerCase().includes(q))
       .sort((a, b) => {
         const aLabel = a.label.toLowerCase();
         const bLabel = b.label.toLowerCase();
@@ -611,7 +157,7 @@ export default function Graph() {
         return b.degree - a.degree;
       })
       .slice(0, 8);
-  }, [searchQuery, allNodes]);
+  }, [searchQuery, allNodes, hiddenTypes]);
 
   // 输入变化时重置高亮项
   useEffect(() => {
@@ -627,9 +173,10 @@ export default function Graph() {
 
   // ===== 搜索框键盘交互 =====
   const onSearchKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveSuggestionIdx((prev) => Math.min(prev + 1, searchResults.length - 1));
+      setActiveSuggestionIdx((prev) => Math.max(0, Math.min(prev + 1, searchResults.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveSuggestionIdx((prev) => Math.max(prev - 1, 0));
@@ -678,12 +225,12 @@ export default function Graph() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-tr from-zinc-950 via-neutral-950 to-zinc-900 text-zinc-200">
+    <div className="flex h-dvh flex-col overflow-hidden bg-gradient-to-tr from-zinc-950 via-neutral-950 to-zinc-900 text-zinc-200">
       {/* 顶部辉光 */}
       <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 h-[300px] w-[600px] rounded-full bg-violet-500/[0.04] blur-[120px]" />
 
       {/* Header */}
-      <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b border-white/[0.03]">
+      <header className="relative z-10 flex flex-wrap items-center gap-2 justify-between px-4 sm:px-6 py-4 border-b border-white/[0.03]">
         <div className="flex items-center gap-3">
           <button
             onClick={() => navigate('/library')}
@@ -701,7 +248,7 @@ export default function Graph() {
 
         {/* 统计 + 用户入口 */}
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-4 text-[10px] font-mono text-zinc-600 tracking-wider uppercase">
+          <div className="hidden sm:flex items-center gap-4 text-[11px] font-mono text-zinc-400 tracking-wider uppercase">
             <span className="flex items-center gap-1">
               <Circle className="h-2 w-2 text-emerald-400" />
               {visibleNodes.length} / {allNodes.length} 节点
@@ -716,14 +263,14 @@ export default function Graph() {
       </header>
 
       {/* 图谱区 */}
-      <main className="relative z-10" style={{ height: 'calc(100vh - 65px)' }}>
+      <main className="relative z-10 min-h-0 flex-1">
         {allNodes.length === 0 ? (
           // 空状态 / 拦截提示
           <div className="flex flex-col items-center justify-center h-full text-center px-6">
             {loadError ? (
               <>
                 <ShieldBan className="h-16 w-16 text-rose-500/40 mb-4" />
-                <p className="font-mono text-sm text-rose-400/70 tracking-wider mb-1">图谱加载受限</p>
+                <p className="font-mono text-sm text-rose-400/70 tracking-wider mb-1">暂时无法加载图谱</p>
                 <p className="text-xs text-zinc-600 max-w-xs">{loadError}</p>
                 <button
                   onClick={loadGraph}
@@ -751,6 +298,8 @@ export default function Graph() {
         ) : (
           <div className="relative h-full" ref={containerRef}>
             <ReactFlow
+              nodesDraggable={false}
+              nodesConnectable={false}
               nodes={rfNodes}
               edges={rfEdges}
               nodeTypes={nodeTypes}
@@ -758,25 +307,26 @@ export default function Graph() {
               onNodeClick={onNodeClick}
               onPaneClick={onPaneClick}
               fitView
-              fitViewOptions={{ padding: 0.2 }}
+              fitViewOptions={{ padding: 0.45, maxZoom: 1.55 }}
               minZoom={0.2}
               maxZoom={2}
               proOptions={{ hideAttribution: true }}
             >
+              <GraphViewport focus={focusedNodeId} nodes={rfNodes} />
               <Background color="#27272a" gap={20} size={1} />
               <Controls
-                className="!bg-zinc-950/90 !border-white/20 [&_button]:!bg-zinc-900/80 [&_button]:!border-white/20 [&_button]:!text-white [&_button]:!hover:bg-zinc-800/80 [&_button]:!hover:text-violet-300"
+                className="!left-auto !right-0 !bg-zinc-950/90 !border-white/20 [&_svg]:!fill-zinc-200 [&_button]:!bg-zinc-900/80 [&_button]:!border-white/20 [&_button]:!text-white [&_button]:!hover:bg-zinc-800/80 [&_button]:!hover:text-violet-300"
               />
               <MiniMap
-                className="!bg-zinc-950/80 !border-white/10"
-                nodeColor={(n) => ENTITY_COLORS[(n.data as any)?.entityType] || '#52525b'}
+                className="!hidden lg:!block !right-12 !bg-zinc-950/80 !border-white/10"
+                nodeColor={(n) => ENTITY_COLORS[n.data?.entityType || 'null'] || '#52525b'}
                 maskColor="rgba(0,0,0,0.7)"
               />
             </ReactFlow>
 
             {/* ===== 聚焦关系卡片（左上，聚焦时滑入）===== */}
             {selectedNode && (
-              <div className="absolute top-4 left-4 z-30 w-64 rounded-xl border border-violet-500/25 bg-zinc-950/95 backdrop-blur-xl p-4 shadow-[0_0_40px_rgba(139,92,246,0.12)] animate-auth-dialog-in">
+              <div className="absolute bottom-4 left-4 z-30 w-[calc(100%-5rem)] max-w-sm max-h-[35%] overflow-y-auto lg:bottom-auto lg:top-4 lg:w-64 lg:max-h-[55%] rounded-xl border border-violet-500/25 bg-zinc-950/95 backdrop-blur-xl p-4 shadow-[0_0_40px_rgba(139,92,246,0.12)] animate-auth-dialog-in">
                 <div className="flex items-start justify-between mb-3">
                   <div className="min-w-0">
                     <h3 className="text-sm text-zinc-100 font-medium truncate">{selectedNode.label}</h3>
@@ -787,7 +337,7 @@ export default function Graph() {
                   </div>
                   <button
                     onClick={() => setFocusedNodeId(null)}
-                    className="text-zinc-600 hover:text-zinc-300 transition-colors shrink-0"
+                    aria-label="取消聚焦" className="text-zinc-400 hover:text-zinc-200 transition-colors shrink-0"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -806,6 +356,7 @@ export default function Graph() {
                   )}
                 </div>
 
+                <GraphEvidence key={selectedNode.id} ids={selectedNode.cardIds}/>
                 {selectedConnectedEdges.length > 0 ? (
                   <div className="pt-2 border-t border-white/[0.06]">
                     <p className="text-[9px] font-mono text-zinc-600 tracking-wider uppercase mb-1.5">
@@ -875,10 +426,10 @@ export default function Graph() {
             )}
 
             {/* ===== 顶部工具栏：节点搜索 + 深度滑块 ===== */}
-            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2">
+            <div className="absolute top-3 left-1/2 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 z-30 flex items-center gap-2">
               {/* 搜索框 */}
-              <div className="relative">
-                <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-zinc-950/80 backdrop-blur-sm px-3 py-1.5 w-72 focus-within:border-violet-500/40 focus-within:shadow-[0_0_20px_rgba(139,92,246,0.15)] transition-all">
+              <div className="relative min-w-0 flex-1">
+                <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-zinc-950/80 backdrop-blur-sm px-3 py-1.5 w-full focus-within:border-violet-500/40 focus-within:shadow-[0_0_20px_rgba(139,92,246,0.15)] transition-all">
                   <Search className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
                   <input
                     type="text"
@@ -890,8 +441,8 @@ export default function Graph() {
                     onFocus={() => setShowSuggestions(true)}
                     onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
                     onKeyDown={onSearchKeyDown}
-                    placeholder="搜索实体节点，定位小图谱..."
-                    className="bg-transparent text-xs text-zinc-200 placeholder:text-zinc-600 font-mono outline-none w-full tracking-wider"
+                    aria-label="搜索图谱节点" placeholder="搜索节点…"
+                    className="min-w-0 bg-transparent text-xs text-zinc-200 placeholder:text-zinc-400 font-mono outline-none w-full tracking-wider"
                   />
                   {searchQuery && (
                     <button
@@ -912,7 +463,7 @@ export default function Graph() {
                     {searchResults.length > 0 ? (
                       <div className="py-1 max-h-72 overflow-y-auto">
                         {searchResults.map((n, idx) => {
-                          const color = ENTITY_COLORS[n.entityType] || ENTITY_COLORS.null;
+                          const color = ENTITY_COLORS[n.entityType || 'null'] || ENTITY_COLORS.null;
                           const isActive = idx === activeSuggestionIdx;
                           return (
                             <button
@@ -956,7 +507,7 @@ export default function Graph() {
               </div>
 
               {/* 深度滑块 */}
-              <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-zinc-950/80 backdrop-blur-sm px-2 py-1.5">
+              <div className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-white/10 bg-zinc-950/80 backdrop-blur-sm px-2 py-1.5">
                 <Layers className="h-3 w-3 text-violet-400 mr-1" />
                 {(['1', '2', 'all'] as DepthMode[]).map((d) => (
                   <button
@@ -976,7 +527,17 @@ export default function Graph() {
             </div>
 
             {/* ===== 右侧面板：全局分类汇总 ===== */}
-            <div className="absolute top-4 right-4 z-20 w-72 rounded-xl border border-white/10 bg-zinc-950/95 backdrop-blur-xl p-4 shadow-xl">
+            <div className="absolute top-14 left-3 right-3 z-20 flex flex-wrap items-center justify-center gap-2 lg:hidden">
+              {entityTypes.map(type => (
+                <button type="button" key={type} aria-pressed={!hiddenTypes.has(type)}
+                  onClick={() => toggleType(type)}
+                  className={cn('rounded-lg border border-white/15 bg-zinc-950/90 px-3 py-1.5 text-xs',
+                    hiddenTypes.has(type) ? 'line-through text-zinc-400' : 'text-zinc-100')}>
+                  {ENTITY_LABELS[type]} · {visibleStats[type] || 0}
+                </button>
+              ))}
+            </div>
+            <div className="absolute hidden xl:block top-4 right-4 z-20 w-72 rounded-xl border border-white/10 bg-zinc-950/95 backdrop-blur-xl p-4 shadow-xl">
               <div className="flex items-center gap-2 mb-3">
                 <Layers className="h-3.5 w-3.5 text-violet-400" />
                 <h3 className="text-[11px] font-mono text-zinc-300 tracking-wider uppercase">
@@ -1019,7 +580,7 @@ export default function Graph() {
             </div>
 
             {/* ===== 图例 + 筛选器（左下角）===== */}
-            <div className="absolute bottom-4 left-4 z-20 rounded-lg border border-white/10 bg-zinc-950/80 backdrop-blur-sm p-3 space-y-2 min-w-[140px]">
+            <div className="absolute hidden lg:block bottom-4 left-4 z-20 rounded-lg border border-white/10 bg-zinc-950/80 backdrop-blur-sm p-3 space-y-2 min-w-[140px]">
               <p className="text-[9px] font-mono text-zinc-600 tracking-widest uppercase mb-1">
                 实体类型筛选
               </p>
@@ -1075,7 +636,7 @@ export default function Graph() {
             </div>
 
             {/* ===== 操作提示（底部居中）===== */}
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border border-white/[0.06] bg-zinc-950/60 backdrop-blur-sm px-3 py-1">
+            <div className="absolute hidden lg:block bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border border-white/[0.06] bg-zinc-950/60 backdrop-blur-sm px-3 py-1">
               <p className="text-[9px] font-mono text-zinc-600 tracking-wider">
                 点击节点聚焦关联 · 点击空白或 ESC 退出
               </p>
@@ -1084,12 +645,12 @@ export default function Graph() {
         )}
 
         {/* ===== 节点深度情报弹窗 ===== */}
-        <NodeDetailDialog
-          open={detailOpen}
+        {detailOpen && selectedNode && <NodeDetailDialog
+          key={selectedNode.id}
           onClose={() => setDetailOpen(false)}
-          label={selectedNode?.label || ''}
-          entityType={selectedNode?.entityType || null}
-        />
+          label={selectedNode.label}
+          entityType={selectedNode.entityType}
+        />}
       </main>
     </div>
   );

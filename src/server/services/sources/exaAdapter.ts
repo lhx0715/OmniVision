@@ -47,6 +47,7 @@ export const exaAdapter: SourceAdapter = {
     try {
       res = await fetchWithTimeout(EXA_URL, {
         method: 'POST',
+        signal: opts.signal,
         headers: {
           'Content-Type': 'application/json',
           'x-api-key': apiKey,

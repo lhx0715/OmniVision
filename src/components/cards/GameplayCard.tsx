@@ -1,9 +1,6 @@
-import { useState } from 'react';
-import { Expand, X } from 'lucide-react';
+import { useState, useId } from 'react';
+import { CardFrame } from './CardFrame';
 import type { GameplayCardData } from '@/types';
-import { useOmniVisionStore } from '@/store/omnivision';
-import { useExpand } from '@/hooks/useCardInteraction';
-import CardExpansion from '@/components/CardExpansion';
 
 interface NodePos {
   x: number;
@@ -112,11 +109,7 @@ export default function GameplayCard({ data }: { data: GameplayCardData }) {
     })
     .filter((e): e is RelationEdge => e !== null);
 
-  const { expand } = useExpand();
-  const phase = useOmniVisionStore((s) => s.phase);
-  const expandedCard = useOmniVisionStore((s) => s.expandedCard);
-  const setExpandedCard = useOmniVisionStore((s) => s.setExpandedCard);
-  const isExpanded = expandedCard === 'gameplay';
+  const glow = useId();
 
   // Tooltip 内容计算（节点优先于连线）
   const tooltip = (() => {
@@ -132,48 +125,12 @@ export default function GameplayCard({ data }: { data: GameplayCardData }) {
   })();
 
   return (
-    <div className="dossier-card corner-brackets rounded-2xl border border-sky-500/15 p-6 h-full flex flex-col relative overflow-hidden
-                    hover:border-sky-500/40 hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-sky-500/10">
-      {/* 背景大编号 */}
-      <span className="bg-number text-sky-500" style={{ top: '-1rem', right: '0.5rem' }}>05</span>
-
-      {/* 头部 */}
-      <div className="relative z-10 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <span className="pulse-dot sky inline-block h-2 w-2 rounded-full bg-sky-400" />
-          <span className="text-[11px] font-mono uppercase tracking-[0.25em] text-sky-400/90">
-            Network
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          {phase === 'results' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isExpanded) setExpandedCard(null);
-                else expand('gameplay', data);
-              }}
-              title={isExpanded ? '收起展开' : '深度展开'}
-              className="flex h-6 w-6 items-center justify-center rounded-md border border-sky-500/20 bg-sky-500/[0.04] text-sky-300 transition-colors hover:border-sky-500/40 hover:bg-sky-500/10"
-            >
-              {isExpanded ? <X className="h-3 w-3" /> : <Expand className="h-3 w-3" />}
-            </button>
-          )}
-          <span className="classification-stamp text-sky-400 border-sky-500/30">
-            Relations
-          </span>
-        </div>
-      </div>
-
-      <div className="relative z-10 mt-1 text-[10px] font-mono text-zinc-600 uppercase tracking-widest">
-        关系网 · {stakeholders.length} 方{edges.length > 0 ? ` · ${edges.length} 关系` : ''}
-      </div>
-
+    <CardFrame type="gameplay" data={data}>
       {/* 关系网络图 SVG */}
       <div className="relative z-10 mt-3 flex justify-center">
         <svg viewBox="0 0 200 160" className="w-full max-w-[260px] h-auto">
           <defs>
-            <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
+            <radialGradient id={glow} cx="50%" cy="50%" r="50%">
               <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.3" />
               <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0" />
             </radialGradient>
@@ -239,7 +196,7 @@ export default function GameplayCard({ data }: { data: GameplayCardData }) {
           })}
 
           {/* 中心节点 */}
-          <circle cx={cx} cy={cy} r="20" fill="url(#centerGlow)" />
+          <circle cx={cx} cy={cy} r="20" fill={`url(#${glow})`} />
           <circle cx={cx} cy={cy} r="10" fill="#0ea5e9" fillOpacity="0.15" stroke="#38bdf8" strokeOpacity="0.6" strokeWidth="1" className="animate-pulse-glow" />
           <circle cx={cx} cy={cy} r="3" fill="#38bdf8" />
           <text x={cx} y={cy + 28} textAnchor="middle" className="fill-sky-300" style={{ fontSize: '6px', fontFamily: 'monospace', letterSpacing: '0.1em' }}>
@@ -331,37 +288,15 @@ export default function GameplayCard({ data }: { data: GameplayCardData }) {
         </svg>
       </div>
 
-      {/* 利益相关方明细 */}
-      <div className="relative z-10 mt-3 space-y-1.5 flex-1 overflow-hidden">
+      <dl className="mt-3 space-y-3 text-sm">
         {nodes.map((node, i) => (
-          <div
-            key={`detail-${i}`}
-            className="flex items-center gap-2 text-[10px] animate-fade-in"
-            style={{ animationDelay: `${i * 80}ms` }}
-          >
-            <span className="font-mono text-sky-500/60 tabular-nums shrink-0">
-              {String(i + 1).padStart(2, '0')}
-            </span>
-            <span className="font-semibold text-zinc-200 shrink-0 truncate max-w-[60px]">
-              {node.name}
-            </span>
-            <span className="text-zinc-600 shrink-0">·</span>
-            <span className="text-zinc-400 truncate">{node.position}</span>
+          <div key={i} onMouseEnter={() => setHoverNode(i)} onMouseLeave={() => setHoverNode(null)}>
+            <dt className="font-semibold text-zinc-200">{node.name}<span className="font-normal text-sky-300"> · {node.position}</span></dt>
+            <dd className="mt-1 text-zinc-400">{node.interest}</dd>
           </div>
         ))}
-      </div>
-
-      {/* 底层逻辑 */}
-      {data.dynamics && (
-        <div className="relative z-10 mt-3 pt-3 border-t border-sky-500/10">
-          <div className="text-[9px] font-mono uppercase tracking-widest text-sky-400/70 mb-1">
-            Dynamics · 底层逻辑
-          </div>
-          <p className="text-[11px] text-zinc-300 leading-relaxed line-clamp-2">{data.dynamics}</p>
-        </div>
-      )}
-
-      {isExpanded && <CardExpansion cardType="gameplay" />}
-    </div>
+      </dl>
+      {data.dynamics && <p className="mt-4 pt-4 border-t border-sky-500/15 leading-relaxed text-sm text-zinc-300">{data.dynamics}</p>}
+    </CardFrame>
   );
 }

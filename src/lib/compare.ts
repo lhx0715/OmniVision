@@ -2,7 +2,7 @@
  * C1 双实体对比模式 — 关键词检测
  *
  * 识别 "A vs B"、"A 对比 B"、"A 和 B"、"A 与 B"、"A 以及 B" 格式。
- * 规则：分隔词两侧必须有空格，且前后各有至少 2 个字符，避免误判
+ * 规则：分隔词两侧必须有空格，且前后各有至少 1 个字符，避免误判
  * （如 "和平" 不会被识别为 "和" 分隔）。
  */
 export interface CompareInput {
@@ -34,8 +34,8 @@ export function detectCompare(query: string): CompareInput {
       const sepEnd = sepStart + match[0].length;
       const queryA = trimmed.slice(0, sepStart).trim();
       const queryB = trimmed.slice(sepEnd).trim();
-      // 前后都必须有至少 2 个字符
-      if (queryA.length >= 2 && queryB.length >= 2) {
+      // 前后都必须有至少 1 个字符
+      if (queryA.length && queryB.length) {
         return { isCompare: true, queryA, queryB };
       }
     }

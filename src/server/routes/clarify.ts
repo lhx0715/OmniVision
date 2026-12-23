@@ -1,27 +1,18 @@
-﻿/**
- * 意图确认端点
- * POST /api/clarify
- * 返回澄清选项
- */
-import { Router, type Request, type Response } from 'express'
+import { Router } from 'express'
+import { querySchema } from '../services/eventStream.js'
 import { getClarifyOptions } from '../services/intentRouter.js'
+import { hasLLM } from '../services/llmEngine.js'
+import { demoOptions } from '../services/mockEngine.js'
 
 const router = Router()
-
-/**
- * POST /api/clarify
- * 接收 { query }，返回 { options: ClarifyOption[] }
- */
-router.post('/', (req: Request, res: Response): void => {
-  const query = typeof req.body?.query === 'string' ? req.body.query : ''
-
-  if (!query.trim()) {
-    res.status(400).json({ success: false, error: 'query 不能为空' })
+router.post('/', (req, res) => {
+  const query = querySchema.safeParse(req.body?.query)
+  if (!query.success) {
+    res.status(400).json({ success: false, error: '请输入 1 至 200 字的主题。' })
     return
   }
-
-  const options = getClarifyOptions(query)
-  res.status(200).json({ options })
+  const options = hasLLM() ? getClarifyOptions(query.data) : demoOptions(query.data)
+  res.json({ options })
 })
 
 export default router

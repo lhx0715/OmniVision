@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Maximize2, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -13,13 +14,13 @@ export default function GalleryCard({ images }: GalleryCardProps) {
   // http:// → https:// 升级：避免 https 页面下混合内容被浏览器阻止
   const safeImages = useMemo(() => {
     if (!Array.isArray(images)) return [];
-    return images
+    return [...new Set(images
       .map((src) =>
         typeof src === 'string' && src.startsWith('http://')
           ? 'https://' + src.slice(7)
           : src,
       )
-      .filter((src) => typeof src === 'string' && src.length > 0);
+      .filter((src) => typeof src === 'string' && /^https:\/\//i.test(src)))];
   }, [images]);
 
   // 运行时 onError 捕获的失败 src：失败一张即从 validImages 剔除，后续图片自动补位
@@ -37,7 +38,7 @@ export default function GalleryCard({ images }: GalleryCardProps) {
   const allFailed = hasImages && validImages.length === 0;
 
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const isLightboxOpen = lightboxIndex !== null;
+  const isLightboxOpen = lightboxIndex !== null && !!validImages[lightboxIndex];
 
   const closeLightbox = useCallback(() => setLightboxIndex(null), []);
 
@@ -153,7 +154,7 @@ export default function GalleryCard({ images }: GalleryCardProps) {
                 title={`查看第 ${i + 1} 张影像`}
                 className="group relative aspect-square overflow-hidden rounded-md border border-violet-500/15 bg-zinc-900/60 transition-all hover:border-violet-400/60 hover:ring-1 hover:ring-violet-400/40"
               >
-                <img
+                <img referrerPolicy="no-referrer"
                   src={src}
                   alt={`影像 ${i + 1}`}
                   loading="lazy"
@@ -188,7 +189,7 @@ export default function GalleryCard({ images }: GalleryCardProps) {
       </div>
 
       {/* Lightbox 全屏查看 */}
-      {isLightboxOpen && lightboxIndex !== null && validImages[lightboxIndex] && (
+      {isLightboxOpen && lightboxIndex !== null && validImages[lightboxIndex] && createPortal(
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/90 backdrop-blur-sm animate-fade-in"
           onClick={closeLightbox}
@@ -230,7 +231,7 @@ export default function GalleryCard({ images }: GalleryCardProps) {
           )}
 
           {/* 大图 */}
-          <img
+          <img referrerPolicy="no-referrer"
             src={validImages[lightboxIndex]}
             alt={`影像 ${lightboxIndex + 1}`}
             onClick={(e) => e.stopPropagation()}
@@ -263,7 +264,7 @@ export default function GalleryCard({ images }: GalleryCardProps) {
             </div>
           )}
         </div>
-      )}
+      , document.body)}
     </>
   );
 }

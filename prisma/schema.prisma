@@ -25,10 +25,13 @@ model KnowledgeItem {
   entityType  String?  @map("entity_type")
   cardType    String   @map("card_type")
   cardPayload String   @map("card_payload")
+  sourcesJson String   @default("[]") @map("sources_json")
   savedAt     DateTime @default(now()) @map("saved_at")
 
   folder      KnowledgeFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
+  @@index([userId, savedAt])
+  @@index([userId, folderId, savedAt])
   @@map("knowledge_items")
 }
 
@@ -74,6 +77,9 @@ model Entity {
   sourceQuery String?  @map("source_query")
   createdAt   DateTime @default(now()) @map("created_at")
 
+  cardIds String[] @default([]) @map("card_ids")
+  hasLegacy Boolean @default(true) @map("has_legacy")
+
   @@map("entities")
   @@unique([userId, name])
 }
@@ -87,6 +93,9 @@ model Relation {
   sourceCardType String? @map("source_card_type")
   sourceQuery   String?  @map("source_query")
   createdAt     DateTime @default(now()) @map("created_at")
+
+  cardIds String[] @default([]) @map("card_ids")
+  hasLegacy Boolean @default(true) @map("has_legacy")
 
   @@map("relations")
   @@unique([userId, fromEntityId, toEntityId, relationType])
@@ -105,6 +114,7 @@ model ExplorationSession {
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @default(now()) @map("updated_at")
 
+  @@index([userId, updatedAt])
   @@map("exploration_sessions")
 }
 
@@ -152,6 +162,7 @@ model ExplorationStep {
   sources       String?
   createdAt     DateTime @default(now()) @map("created_at")
 
+  @@index([sessionId, stepIndex])
   @@map("exploration_steps")
 }
 
@@ -165,6 +176,7 @@ model SearchCache {
   answer     String?
   createdAt  DateTime @default(now()) @map("created_at")
 
+  @@index([createdAt])
   @@map("search_cache")
 }
 
@@ -181,5 +193,20 @@ model FinalCardCache {
   sourceStatsJson String? @map("source_stats_json")
   createdAt      DateTime @default(now()) @map("created_at")
 
+  @@index([createdAt])
   @@map("final_card_cache")
+}
+
+model TopicWatch {
+  id        String   @id
+  userId    String   @map("user_id")
+  topic     String
+  state     String
+  paused    Boolean  @default(false)
+  nextCheck DateTime @map("next_check")
+  revision  Int      @default(0)
+
+  @@unique([userId, topic])
+  @@index([paused, nextCheck])
+  @@map("topic_watches")
 }

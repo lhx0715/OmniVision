@@ -1,17 +1,8 @@
-/**
- * This is a API server
- */
-
-import express, {
-  type Request,
-  type Response,
-  type NextFunction,
-} from 'express'
+import express, { type ErrorRequestHandler } from 'express'
 import cors from 'cors'
-import path from 'path'
-import dotenv from 'dotenv'
-import { fileURLToPath } from 'url'
-import { prisma } from './db.js'
+import { databaseConfigured } from './db.js'
+import { accountsConfigured, AuthError } from './services/authService.js'
+import { hasLLM } from './services/llmEngine.js'
 import authRoutes from './routes/auth.js'
 import searchRoutes from './routes/search.js'
 import clarifyRoutes from './routes/clarify.js'
@@ -21,69 +12,86 @@ import compareRoutes from './routes/compare.js'
 import libraryRoutes from './routes/library.js'
 import graphRoutes from './routes/graph.js'
 import exploreRoutes from './routes/explore.js'
+import researchRoutes from './routes/research.js'
+import ingestRoutes from './routes/ingest.js'
+import watchRoutes from './routes/watch.js'
 import folderRoutes from './routes/folders.js'
 
-// for esm mode
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+const app = express()
+app.disable('x-powered-by')
 
-// load env
-dotenv.config()
+const origins = (process.env.CORS_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean)
+if (origins.length) app.use(cors({ origin: origins }))
 
+app.use('/api', (_req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff')
+  res.set('Cache-Control', 'no-store')
+  next()
+})
+app.use('/api/ingest', ingestRoutes)
+app.use('/api/auth', express.json({ limit: '8kb' }))
+app.use(express.json({ limit: '512kb' }))
 
+// 仅说明已配置的能力。健康检查不连接数据库，也不会产生外部 API 请求。
+app.get('/api/health', (_req, res) => {
+  res.json({
+    success: true,
+    message: 'ok',
+    engine: hasLLM() ? 'live' : 'mock',
+    accounts: accountsConfigured,
+    database: databaseConfigured,
+  })
+})
 
-const app: express.Application = express()
-
-app.use(cors())
-app.use(express.json({ limit: '10mb' }))
-app.use(express.urlencoded({ extended: true, limit: '10mb' }))
-
-/**
- * API Routes
- */
-app.use('/api/auth', authRoutes)
+app.use('/api/research', researchRoutes)
 app.use('/api/search', searchRoutes)
 app.use('/api/clarify', clarifyRoutes)
 app.use('/api/expand', expandRoutes)
 app.use('/api/ask', askRoutes)
 app.use('/api/compare', compareRoutes)
+
+app.use(['/api/watch', '/api/auth', '/api/library', '/api/graph', '/api/explore', '/api/folders'], (_req, res, next) => {
+  if (!accountsConfigured) {
+    res.status(503).json({
+      success: false,
+      code: 'ACCOUNTS_DISABLED',
+      error: '当前服务未启用账号和云端存储，仍可使用搜索功能。',
+    })
+    return
+  }
+  next()
+})
+
+app.use('/api/watch', watchRoutes)
+app.use('/api/auth', authRoutes)
 app.use('/api/library', libraryRoutes)
 app.use('/api/graph', graphRoutes)
 app.use('/api/explore', exploreRoutes)
 app.use('/api/folders', folderRoutes)
 
-/**
- * health
- */
-app.use(
-  '/api/health',
-  (req: Request, res: Response, next: NextFunction): void => {
-    res.status(200).json({
-      success: true,
-      message: 'ok',
-    })
-  },
-)
+const handleError: ErrorRequestHandler = (error, req, res, next) => {
+  if (res.headersSent) return next(error)
+  if (error instanceof AuthError) {
+    res.status(error.status).json({ success: false, error: error.message })
+    return
+  }
+  const messages: Record<number, string> = {
+    400: '请求格式有误，请检查后重试',
+    413: '请求内容过长，请缩短后重试',
+    415: '不支持该请求编码',
+  }
+  if (messages[error?.status]) {
+    res.status(error.status).json({ success: false, error: messages[error.status] })
+    return
+  }
 
-/**
- * error handler middleware
- */
-app.use((error: Error, req: Request, res: Response, next: NextFunction) => {
-  console.error('[ERROR]', error.stack || error.message)
-  res.status(500).json({
-    success: false,
-    error: 'Server internal error',
-  })
-})
-
-/**
- * 404 handler
- */
-app.use((req: Request, res: Response) => {
-  res.status(404).json({
-    success: false,
-    error: 'API not found',
-  })
+  // 避免将内部数据库报错、查询参数或认证信息写入响应。
+  console.error('[api]', req.method, req.path, error?.name, error?.code)
+  res.status(503).json({ success: false, error: '服务暂时不可用，请稍后重试' })
+}
+app.use(handleError)
+app.use((_req, res) => {
+  res.status(404).json({ success: false, error: '接口不存在' })
 })
 
 export default app

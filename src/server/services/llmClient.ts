@@ -6,11 +6,12 @@
  */
 import { fetchWithTimeout, isAbortError } from './httpUtils.js'
 
-function cfg() {
+export function modelConfig() {
   return {
-    LLM_API_KEY: process.env.LLM_API_KEY ?? '',
-    LLM_BASE_URL: process.env.LLM_BASE_URL ?? 'https://api.deepseek.com/v1',
-    LLM_MODEL: process.env.LLM_MODEL ?? 'deepseek-chat',
+    LLM_API_KEY: process.env.LLM_API_KEY?.trim() || '',
+    LLM_BASE_URL: process.env.LLM_BASE_URL?.trim().replace(/\/+$/, '') || 'https://api.openai.com/v1',
+    LLM_MODEL: process.env.LLM_MODEL?.trim() || 'gpt-4o',
+    LLM_ROUTER_MODEL: process.env.LLM_ROUTER_MODEL?.trim(),
   }
 }
 
@@ -27,13 +28,13 @@ const DEFAULT_LLM_TIMEOUT_MS = 30000
 export async function callLLM(
   systemPrompt: string,
   userPrompt: string,
-  options: { temperature?: number; maxTokens?: number; jsonMode?: boolean; timeoutMs?: number } = {},
+  options: { temperature?: number; maxTokens?: number; jsonMode?: boolean; timeoutMs?: number; signal?: AbortSignal; router?: boolean } = {},
 ): Promise<string> {
-  const { LLM_API_KEY, LLM_BASE_URL, LLM_MODEL } = cfg()
+  const { LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_ROUTER_MODEL } = modelConfig()
   if (!LLM_API_KEY) throw new Error('LLM_API_KEY 未配置')
 
   const body: Record<string, unknown> = {
-    model: LLM_MODEL,
+    model: (options.router && LLM_ROUTER_MODEL) || LLM_MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -48,6 +49,7 @@ export async function callLLM(
     res = await fetchWithTimeout(
       `${LLM_BASE_URL}/chat/completions`,
       {
+        signal: options.signal,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -58,82 +60,46 @@ export async function callLLM(
       options.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS,
     )
   } catch (err) {
+    options.signal?.throwIfAborted()
     if (isAbortError(err)) throw new Error('LLM 请求超时')
     throw err
   }
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '')
-    throw new Error(`LLM 请求失败: HTTP ${res.status} ${errText.slice(0, 200)}`)
+    await res.body?.cancel()
+    throw new Error(`LLM 请求失败: HTTP ${res.status}`)
   }
 
   const data = await res.json()
-  return data.choices?.[0]?.message?.content ?? ''
+  const choice = data.choices?.[0]
+  if (choice?.finish_reason && choice.finish_reason !== 'stop') throw new Error('模型输出不完整')
+  const content = choice?.message?.content
+  if (typeof content !== 'string' || !content.trim()) throw new Error('LLM 返回空内容')
+  return content
 }
 
-/**
- * 从 LLM 返回内容中稳健提取 JSON 对象。
- * 依次尝试：纯 JSON → 去 markdown 代码块 → 提取首个 {...} → 截断回退。
- * 任一成功即返回；全部失败则抛错，由调用方 catch 兜底。
- *
- * 解决 DeepSeek 等模型在 json_mode 下偶发包裹 ```json``` 或因 maxTokens 截断的问题。
- */
+/** 支持代码块和解释性前后缀。只接受完整 JSON，避免截断回退反复解析超长文本。 */
 export function extractJSON(content: string): unknown {
-  const trimmed = (content ?? '').trim()
-  if (!trimmed) throw new Error('LLM 返回空内容')
-
-  // 1. 直接是合法 JSON
+  const text = content.trim()
   try {
-    return JSON.parse(trimmed)
+    return JSON.parse(text)
   } catch {
-    /* 继续 */
-  }
-
-  // 2. 去除 markdown 代码块包裹（```json ... ``` 或 ``` ... ```）
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (fenceMatch) {
-    try {
-      return JSON.parse(fenceMatch[1].trim())
-    } catch {
-      /* 继续 */
-    }
-  }
-
-  // 3. 提取首个完整 {...} 块（容忍前后说明文字）
-  const start = trimmed.indexOf('{')
-  if (start !== -1) {
-    let depth = 0
-    let end = -1
-    for (let i = start; i < trimmed.length; i++) {
-      if (trimmed[i] === '{') depth++
-      else if (trimmed[i] === '}') {
-        depth--
-        if (depth === 0) {
-          end = i
-          break
+    const start = text.indexOf('{')
+    if (start >= 0) {
+      let quoted = false
+      let depth = 0
+      for (let i = start; i < text.length; i++) {
+        const char = text[i]
+        if (quoted && char === '\\') {
+          i++
+          continue
         }
+        if (char === '"') quoted = !quoted
+        if (quoted) continue
+        if (char === '{') depth++
+        if (char === '}' && --depth === 0) return JSON.parse(text.slice(start, i + 1))
       }
     }
-    if (end !== -1) {
-      try {
-        return JSON.parse(trimmed.slice(start, end + 1))
-      } catch {
-        /* 继续 */
-      }
-    }
-
-    // 4. 截断兜底：从首个 { 到末尾，逐步回退末尾 } 尝试解析
-    const partial = trimmed.slice(start)
-    for (let i = partial.length - 1; i >= 0; i--) {
-      if (partial[i] === '}') {
-        try {
-          return JSON.parse(partial.slice(0, i + 1))
-        } catch {
-          /* 继续 */
-        }
-      }
-    }
+    throw new Error('无法解析模型输出')
   }
-
-  throw new Error('无法从 LLM 输出中提取 JSON')
 }

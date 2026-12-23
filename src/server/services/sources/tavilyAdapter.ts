@@ -1,10 +1,4 @@
-/**
- * Tavily 适配器（PRD-01 FR-01）
- *
- * 从 researchAgent.ts 的 tavilySearch 迁移而来。保留 advanced 深度、
- * include_answer、include_images 与 includeDomains/excludeDomains 信源路由。
- * 唯一同时返回 images 的源（供影像档案 Gallery）。
- */
+/** Tavily 高级搜索，按来源范围检索文档，仅在概览维度请求图片。 */
 import type { IntelSource } from '@shared/types.js'
 import type { SourceAdapter, AdapterSearchResult, RawDoc, SearchOpts } from './types.js'
 import { fetchWithTimeout, isAbortError } from '../httpUtils.js'
@@ -41,8 +35,8 @@ export const tavilyAdapter: SourceAdapter = {
       api_key: apiKey,
       query,
       max_results: opts.maxResults ?? DEFAULT_MAX,
-      include_answer: true,
-      include_images: true,
+      include_answer: false,
+      include_images: opts.dimension === 'verdict' && !opts.includeDomains?.length,
       search_depth: 'advanced',
     }
     if (opts.includeDomains && opts.includeDomains.length > 0) {
@@ -56,6 +50,7 @@ export const tavilyAdapter: SourceAdapter = {
     try {
       res = await fetchWithTimeout(TAVILY_URL, {
         method: 'POST',
+        signal: opts.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }, 15000)

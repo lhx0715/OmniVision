@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   X, FolderOpen, FolderPlus, Inbox, Check, Loader2, AlertCircle, FolderInput,
 } from 'lucide-react';
-import { useAuthStore, authFetch } from '@/store/auth';
+import { accountJson, accountError } from '@/lib/accountApi';
+import AccountNotice from '@/components/AccountNotice';
 import { cn } from '@/lib/utils';
 import type { FolderSummary } from '@/lib/cardMeta';
 
@@ -29,96 +30,69 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
   const [creatingLoading, setCreatingLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // 加载文件夹列表
-  const loadFolders = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await authFetch('/api/folders');
-      if (res.ok) {
-        const data = await res.json();
-        setFolders(data.folders || []);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [revision, setRevision] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const modal = dialog.current;
+    modal?.showModal();
+    return () => modal?.close();
   }, []);
 
   useEffect(() => {
-    loadFolders();
-  }, [loadFolders]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setLoadError(null);
+    accountJson<{ folders: FolderSummary[] }>('/api/folders', { signal })
+      .then(({ folders }) => { if (!signal.aborted) setFolders(folders); })
+      .catch(error => { if (!signal.aborted) setLoadError(accountError(error)); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [revision]);
 
-  // ESC 关闭
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
-
-  // 创建新文件夹
-  //
-  // 健壮性要点：
-  //   - AbortController 超时（25s）：线上 Vercel serverless 冷启动 + Supabase 连接建立慢时，
-  //     请求可能长时间 pending，表现为"既不出现文件夹也不报错"的无限转圈。
-  //     超时后明确提示，避免用户误以为已创建。
-  //   - 创建进行中由调用方禁用"确认归档"按钮，防止文件夹未创建完成就归档到错误目标（未分类）。
   const handleCreate = async () => {
     const name = newName.trim();
     if (!name || creatingLoading) return;
     setCreatingLoading(true);
     setError(null);
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
     try {
-      const res = await authFetch('/api/folders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
-        signal: controller.signal,
+      const { folder } = await accountJson<{ folder: FolderSummary }>('/api/folders', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setFolders((prev) => [...prev, data.folder]);
-        setSelectedId(data.folder.id);
-        setNewName('');
-        setCreating(false);
-      } else {
-        setError(data.error || '创建失败');
-      }
-    } catch (err: unknown) {
-      const errName = (err as { name?: string })?.name;
-      if (errName === 'AbortError') {
-        setError('创建超时，服务器响应过慢，请重试');
-      } else {
-        setError('网络异常，请重试');
-      }
+      setFolders(prev => [folder, ...prev]);
+      setSelectedId(folder.id);
+      setNewName('');
+      setCreating(false);
+    } catch (error) {
+      setError(accountError(error));
     } finally {
-      clearTimeout(timeoutId);
       setCreatingLoading(false);
     }
   };
 
+  const cancelCreate = () => {
+    setCreating(false);
+    setNewName('');
+    setError(null);
+  };
+
   const handleCreateKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || creatingLoading) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      handleCreate();
+      void handleCreate();
     } else if (e.key === 'Escape') {
-      setCreating(false);
-      setNewName('');
+      e.preventDefault();
+      cancelCreate();
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[150] flex items-center justify-center px-4">
-      {/* 遮罩 */}
-      <div
-        onClick={onClose}
-        className="absolute inset-0 bg-zinc-950/80 backdrop-blur-md animate-fade-in"
-      />
-
+    <dialog ref={dialog} aria-label="选择文件夹" onCancel={onClose}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      className="fixed m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-2xl bg-transparent p-0 text-zinc-100 backdrop:bg-zinc-950/80 backdrop:backdrop-blur-md">
       {/* 弹窗主体 */}
       <div className="relative w-full max-w-md animate-auth-dialog-in">
         <div className="dossier-card corner-brackets rounded-2xl border border-cyan-500/20 bg-zinc-950/95 backdrop-blur-xl shadow-[0_0_60px_rgba(6,182,212,0.1)]">
@@ -153,6 +127,8 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-5 w-5 text-cyan-400 animate-spin" />
               </div>
+            ) : loadError ? (
+              <AccountNotice error={loadError} retry={() => setRevision(n => n + 1)} />
             ) : (
               <div className="space-y-1.5 max-h-[320px] overflow-y-auto pr-1">
                 {/* 未分类 */}
@@ -187,6 +163,7 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
                     <input
                       autoFocus
                       type="text"
+                      maxLength={100} aria-label="新文件夹名称" disabled={creatingLoading}
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
                       onKeyDown={handleCreateKeyDown}
@@ -200,7 +177,7 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
                         onClick={handleCreate}
                         disabled={!newName.trim()}
                         className="shrink-0 flex h-5 w-5 items-center justify-center rounded text-cyan-400 hover:bg-cyan-500/15 transition-colors disabled:opacity-30"
-                        title="确认创建"
+                        title="确认创建" aria-label="确认创建"
                       >
                         <Check className="h-3.5 w-3.5" />
                       </button>
@@ -212,7 +189,7 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
 
             {/* 错误提示 */}
             {error && (
-              <div className="mt-2 flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/[0.04] px-3 py-2 text-xs text-rose-300 animate-fade-in">
+              <div role="alert" className="mt-2 flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/[0.04] px-3 py-2 text-xs text-rose-300 animate-fade-in">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>{error}</span>
               </div>
@@ -222,7 +199,7 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
           {/* 底部操作区 */}
           <div className="px-6 pb-5 pt-2 border-t border-white/[0.04]">
             {/* 新建文件夹按钮 */}
-            {!creating && !loading && (
+            {!creating && !loading && !loadError && (
               <button
                 type="button"
                 onClick={() => {
@@ -239,17 +216,17 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={creating ? cancelCreate : onClose} disabled={creatingLoading}
                 className="flex-1 rounded-lg border border-white/10 px-4 py-2 text-xs font-mono text-zinc-400 hover:text-zinc-200 hover:bg-white/5 transition-colors tracking-wider uppercase"
               >
-                取消
+                {creating ? '取消新建' : '取消'}
               </button>
               <button
                 type="button"
-                onClick={() => onConfirm(selectedId)}
-                disabled={creatingLoading}
+                onClick={creating ? handleCreate : () => onConfirm(selectedId)}
+                disabled={loading || !!loadError || creatingLoading || (creating && !newName.trim())}
                 className={cn(
-                  'flex-[2] flex items-center justify-center gap-2 rounded-lg border px-4 py-2 text-xs font-mono transition-all tracking-wider uppercase',
+                  'flex-[2] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 rounded-lg border px-4 py-2 text-xs font-mono transition-all tracking-wider uppercase',
                   creatingLoading
                     ? 'border-white/10 bg-white/[0.02] text-zinc-600 cursor-not-allowed'
                     : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 hover:border-cyan-500/50',
@@ -263,7 +240,7 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
                 ) : (
                   <>
                     <FolderInput className="h-3.5 w-3.5" />
-                    确认归档
+                    {creating ? '创建文件夹' : '确认归档'}
                   </>
                 )}
               </button>
@@ -271,7 +248,7 @@ export default function FolderSelectDialog({ onClose, onConfirm }: FolderSelectD
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
 

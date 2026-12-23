@@ -1,16 +1,4 @@
-/**
- * Openverse 适配器（免费无限图片源）
- *
- * Openverse 是 WordPress 维护的开放图片搜索引擎，聚合 Wikimedia Commons、
- * Flickr、博物馆等数亿张 CC 授权图片。完全免费、无需 API key。
- *
- * 定位：纯图片源（docs 永远为空，仅提供 images），供影像档案 Gallery。
- * - 优势：人物/产品/地点/概念配图，版权干净（CC 授权），权威性高
- * - 匿名速率限制 20 次/分钟（注册可提至 100/分钟），大会场景足够
- *
- * 六维并行会重复调用同 query → 内部 query 缓存（10min TTL）避免重复请求 API，
- * 实际每查询只调用 Openverse API 一次。
- */
+/** Openverse 图片检索。只请求一次主题原词，保留十分钟本地缓存。 */
 import type { SourceAdapter, AdapterSearchResult, SearchOpts } from './types.js'
 import { fetchWithTimeout, isAbortError } from '../httpUtils.js'
 import { markRateLimited, parseRetryAfter, recordSuccess } from '../quotaGuard.js'
@@ -61,14 +49,13 @@ function setCachedImages(query: string, images: string[]): void {
 export const openverseAdapter: SourceAdapter = {
   name: 'openverse',
 
-  supports(): boolean {
-    // 纯图片源，所有维度都参与（由内部缓存避免六维重复请求 API）
-    return true
+  supports(_entity, dimension): boolean {
+    return dimension === 'verdict'
   },
 
   async search(query: string, opts: SearchOpts): Promise<AdapterSearchResult> {
-    // 先查内部缓存（六维并行命中，避免重复请求 Openverse API）
-    const cached = getCachedImages(query)
+    // 主动刷新时绕过本地缓存
+    const cached = opts.refresh ? null : getCachedImages(query)
     if (cached) {
       return { docs: [], images: cached }
     }
@@ -86,6 +73,7 @@ export const openverseAdapter: SourceAdapter = {
         `${OPENVERSE_URL}?${params.toString()}`,
         {
           method: 'GET',
+          signal: opts.signal,
           headers: {
             Accept: 'application/json',
             // 标识自身，便于 Openverse 统计（匿名仍可用）

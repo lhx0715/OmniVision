@@ -19,6 +19,7 @@ const K = 60
 
 /** 默认信源权重（与 getSourceTypeWeight 一致，保留供 registry 兼容引用） */
 export const DEFAULT_SOURCE_WEIGHTS: Record<SourceName, number> = {
+  wikipedia: 1.0,
   searxng: 1.0, // 自建元搜索，聚合多源，标准基准
   serper: 1.0, // Google 真实 SERP，质量高
   tavily: 1.0,
@@ -44,8 +45,11 @@ export function rrfFuse(
   const docMap = new Map<string, RawDoc>() // normalizedUrl → 首个 doc（保留元信息）
 
   for (const { source, docs } of rankedLists) {
+    const seen = new Set<string>()
     docs.forEach((doc, rank) => {
       const key = normalizeUrl(doc.url)
+      if (seen.has(key)) return
+      seen.add(key)
       // M2：综合权重 = sourceType × domainAuthority（computeDocWeight 已封装）
       const w = useDomainAuthority
         ? computeDocWeight(doc)

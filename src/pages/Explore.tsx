@@ -6,7 +6,7 @@
  * - 回溯滑块过滤 created_by_step ≤ k 的子图
  * - 从收藏图谱导入种子（query 参数 seedLabel/seedType/from）
  */
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ReactFlow, {
   type Node, type Edge, type NodeMouseHandler,
@@ -18,6 +18,8 @@ import {
   Circle, Share2, Plus, FolderOpen, Archive, Download,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/auth';
+import AccountNotice from '@/components/AccountNotice';
+import { ENTITY_COLORS, explorationTree } from '@/lib/knowledgeGraph';
 import { useExploreStore } from '@/store/explore';
 import { cn } from '@/lib/utils';
 import AskDockPanel from '@/components/AskDockPanel';
@@ -26,21 +28,7 @@ import ExportGraphDialog from '@/components/ExportGraphDialog';
 import UserMenu from '@/components/UserMenu';
 import 'reactflow/dist/style.css';
 
-// ===== 实体类型配色 =====
-
-const ENTITY_COLORS: Record<string, string> = {
-  HUMAN: '#10b981',
-  EVENT: '#06b6d4',
-  ITEM: '#f59e0b',
-  null: '#71717a',
-};
-
-const ENTITY_LABELS: Record<string, string> = {
-  HUMAN: '人物',
-  EVENT: '事件',
-  ITEM: '事物',
-  null: '未分类',
-};
+const Transfer = lazy(() => import('@/workbench/Transfer'));
 
 // ===== 自定义浮动边（复用 Graph.tsx 模式）=====
 
@@ -53,9 +41,8 @@ interface FloatingEdgeProps {
 }
 
 function FloatingEdge({ id, source, target, style = {}, label }: FloatingEdgeProps) {
-  const nodeInternals = useStore((store) => store.nodeInternals);
-  const sourceNode = nodeInternals.get(source);
-  const targetNode = nodeInternals.get(target);
+  const sourceNode = useStore(store => store.nodeInternals.get(source));
+  const targetNode = useStore(store => store.nodeInternals.get(target));
   if (!sourceNode || !targetNode) return null;
 
   const sourceX = sourceNode.position.x + (sourceNode.width || 40) / 2;
@@ -77,7 +64,7 @@ function FloatingEdge({ id, source, target, style = {}, label }: FloatingEdgePro
   const midX = (sx + tx) / 2;
   const midY = (sy + ty) / 2;
 
-  const distance = Math.sqrt(dx * dx + dy * dy);
+  const distance = Math.hypot(dx, dy) || 1;
   const curveFactor = Math.min(distance * 0.15, 60);
 
   const perpX = -dy / distance;
@@ -165,8 +152,20 @@ function FloatingEdge({ id, source, target, style = {}, label }: FloatingEdgePro
 
 // ===== 自定义节点（五态：聚焦/邻居/父节点/兄弟/远距）=====
 
-function EntityNode({ data }: { data: any }) {
-  const color = ENTITY_COLORS[data.entityType] || ENTITY_COLORS.null;
+interface ExplorationNodeData {
+  label: string;
+  entityType: string | null;
+  degree: number;
+  isSeed: boolean;
+  isFocused: boolean;
+  isParent: boolean;
+  isNeighbor: boolean;
+  isSibling: boolean;
+  isGlobalView: boolean;
+}
+
+function EntityNode({ data }: { data: ExplorationNodeData }) {
+  const color = ENTITY_COLORS[data.entityType || 'null'] || ENTITY_COLORS.null;
   const [hovered, setHovered] = useState(false);
 
   const baseSize = data.isSeed ? 44 : 24 + Math.min(data.degree * 4, 16);
@@ -281,61 +280,46 @@ function ExploreInner() {
   const reactFlow = useReactFlow();
 
   const store = useExploreStore();
-  const { currentSession, nodes, edges, steps, selectedNodeId, backtrackStep, askLoading } = store;
+  const { currentSession, nodes, edges, selectedNodeId, backtrackStep, askLoading, error } = store;
 
   const [loading, setLoading] = useState(true);
-  const [initError, setInitError] = useState<string | null>(null);
-  const [showNewDialog, setShowNewDialog] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [newSeedLabel, setNewSeedLabel] = useState('');
+  const [transfer, setTransfer] = useState(false);
+  const visibleSteps = store.steps.filter(s => backtrackStep === null || s.stepIndex <= backtrackStep);
   const [exportOpen, setExportOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // ===== 初始化：从 query 参数创建会话 或 加载已有会话 =====
+  const sessionId = searchParams.get('sessionId');
+  const seedLabel = searchParams.get('seedLabel');
+  const seedType = searchParams.get('seedType');
+  const seedFrom = searchParams.get('from');
   useEffect(() => {
     if (authLoading || !authUser) return;
-
-    const seedLabel = searchParams.get('seedLabel');
-    const seedType = searchParams.get('seedType');
-    const seedFrom = searchParams.get('from');
-    const sessionId = searchParams.get('sessionId');
-
+    let active = true;
+    const actions = useExploreStore.getState();
+    actions.reset();
+    setLoading(true);
+    // StrictMode 在开发环境会预执行一次挂载。跳过已经清理的挂载，避免重复创建会话。
     const init = async () => {
-      setLoading(true);
-      setInitError(null);
-
-      try {
-        if (sessionId) {
-          // 加载已有会话
-          await store.loadSession(sessionId);
-        } else if (seedLabel) {
-          // 从种子创建新会话
-          const session = await store.createSession({
-            seedLabel,
-            seedEntityType: seedType,
-            seedFrom: seedFrom || 'manual',
-          });
-          if (session) {
-            await store.loadSession(session.id);
-            // 清除 query 参数，避免刷新重复创建
-            navigate(`/explore?sessionId=${session.id}`, { replace: true });
-          }
-        } else {
-          // 无参数（如从"新探索"按钮进入）→ 清空当前会话状态，
-          // 避免残留的 currentSession 导致直接展示上一次观看的档案，
-          // 让用户能进入"开启一次探索"界面输入新种子并创建新的原始节点
-          store.reset();
-          await store.loadSessions();
-        }
-      } catch (err) {
-        setInitError((err as Error).message);
-      } finally {
-        setLoading(false);
+      await Promise.resolve();
+      if (!active) return;
+      if (sessionId) {
+        await actions.loadSession(sessionId);
+      } else if (seedLabel) {
+        const session = await actions.createSession({
+          seedLabel, seedEntityType: seedType, seedFrom: seedFrom || 'manual',
+        });
+        if (session && active) navigate(`/explore?sessionId=${session.id}`, { replace: true });
+      } else {
+        await actions.loadSessions();
       }
+      if (active) setLoading(false);
     };
-
-    init();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, authUser, searchParams]);
+    void init();
+    return () => { active = false; actions.reset(); };
+  }, [authLoading, authUser, sessionId, seedLabel, seedType, seedFrom, navigate, revision]);
 
   // ===== 回溯过滤：只显示 created_by_step ≤ backtrackStep 的节点/边 =====
   const filteredNodes = useMemo(() => {
@@ -369,68 +353,16 @@ function ExploreInner() {
     return neighbors;
   }, [selectedNodeId, filteredEdges]);
 
-  // ===== 基于边关系构建上下文树（父子/兄弟关系）=====
-  const contextTree = useMemo(() => {
-    const nodeToStep = new Map<string, number>();
-    for (const node of filteredNodes) {
-      nodeToStep.set(node.id, node.createdByStep);
-    }
-
-    const parentMap = new Map<string, string>();
-    const childrenMap = new Map<string, string[]>();
-
-    for (const edge of filteredEdges) {
-      const parentId = edge.fromNodeId;
-      const childId = edge.toNodeId;
-
-      childrenMap.set(parentId, [...(childrenMap.get(parentId) || []), childId]);
-
-      if (!parentMap.has(childId)) {
-        parentMap.set(childId, parentId);
-      }
-    }
-
-    const siblingGroups = new Map<string, Set<string>>();
-    for (const [parentId, children] of childrenMap) {
-      siblingGroups.set(parentId, new Set(children));
-    }
-
-    const seedId = filteredNodes.find((n) => n.createdByStep === 0)?.id;
-
-    const levelMap = new Map<string, number>();
-    if (seedId) {
-      levelMap.set(seedId, 0);
-      const queue: string[] = [seedId];
-      while (queue.length > 0) {
-        const curr = queue.shift()!;
-        const currLevel = levelMap.get(curr)!;
-        const children = childrenMap.get(curr) || [];
-        for (const child of children) {
-          if (!levelMap.has(child)) {
-            levelMap.set(child, currLevel + 1);
-            queue.push(child);
-          }
-        }
-      }
-    }
-
-    for (const node of filteredNodes) {
-      if (!levelMap.has(node.id)) {
-        levelMap.set(node.id, 0);
-      }
-    }
-
-    return { nodeToStep, parentMap, siblingGroups, childrenMap, levelMap };
-  }, [filteredNodes, filteredEdges]);
+  const contextTree = useMemo(() => explorationTree(filteredNodes, filteredEdges), [filteredNodes, filteredEdges]);
 
   // ===== ReactFlow 节点布局：BFS 层级辐射 + 扇区分配 =====
   const cx = 400;
   const cy = 300;
 
-  const rfNodes: Node[] = useMemo(() => {
+  const rfNodes: Node<ExplorationNodeData>[] = useMemo(() => {
     if (filteredNodes.length === 0) return [];
 
-    const { parentMap, siblingGroups, childrenMap, levelMap } = contextTree;
+    const { parentMap, siblingGroups, positions } = contextTree;
 
     // 聚焦模式：上下文感知布局
     if (selectedNodeId && focusNeighbors) {
@@ -536,90 +468,8 @@ function ExploreInner() {
       });
     }
 
-    // 默认布局：基于 BFS 层级的分层辐射
-    const maxLevel = Math.max(...Array.from(levelMap.values()), 0);
-
-    const levelToNodes = new Map<number, string[]>();
-    for (const node of filteredNodes) {
-      const level = levelMap.get(node.id) || 0;
-      const list = levelToNodes.get(level) || [];
-      list.push(node.id);
-      levelToNodes.set(level, list);
-    }
-
-    const positionCache = new Map<string, { x: number; y: number }>();
-
-    const seedId = filteredNodes.find((n) => n.createdByStep === 0)?.id;
-    if (seedId) {
-      positionCache.set(seedId, { x: cx, y: cy });
-    }
-
-    for (let level = 1; level <= maxLevel; level++) {
-      const currentNodes = levelToNodes.get(level) || [];
-      const prevNodes = levelToNodes.get(level - 1) || [];
-
-      const baseRadius = 140 + level * 100;
-
-      const parentToChildren = new Map<string, string[]>();
-      for (const nodeId of currentNodes) {
-        const pId = parentMap.get(nodeId);
-        if (pId && prevNodes.includes(pId)) {
-          const children = parentToChildren.get(pId) || [];
-          children.push(nodeId);
-          parentToChildren.set(pId, children);
-        }
-      }
-
-      const processedChildren = new Set<string>();
-
-      let globalAngle = -Math.PI / 2;
-
-      for (const parentId of prevNodes) {
-        const parentPos = positionCache.get(parentId);
-        if (!parentPos) continue;
-
-        const children = parentToChildren.get(parentId) || [];
-        if (children.length === 0) continue;
-
-        const parentAngle = Math.atan2(parentPos.y - cy, parentPos.x - cx);
-        const totalChildren = children.length;
-
-        const sectorSize = Math.min((Math.PI * 2) / prevNodes.length, Math.PI * 0.7);
-        const startAngle = parentAngle - sectorSize / 2;
-        const angleStep = sectorSize / totalChildren;
-
-        for (let i = 0; i < totalChildren; i++) {
-          const childId = children[i];
-          if (processedChildren.has(childId)) continue;
-          processedChildren.add(childId);
-
-          const angle = startAngle + angleStep * i;
-          const radius = baseRadius + (i % 2 === 0 ? 0 : 15);
-
-          positionCache.set(childId, {
-            x: cx + Math.cos(angle) * radius,
-            y: cy + Math.sin(angle) * radius,
-          });
-        }
-
-        globalAngle += sectorSize;
-      }
-
-      const unprocessed = currentNodes.filter((id) => !processedChildren.has(id));
-      if (unprocessed.length > 0) {
-        const angleStep = (Math.PI * 2) / unprocessed.length;
-        for (let i = 0; i < unprocessed.length; i++) {
-          const angle = angleStep * i - Math.PI / 2 + level * 0.2;
-          positionCache.set(unprocessed[i], {
-            x: cx + Math.cos(angle) * baseRadius,
-            y: cy + Math.sin(angle) * baseRadius,
-          });
-        }
-      }
-    }
-
     return filteredNodes.map((node) => {
-      const pos = positionCache.get(node.id) || { x: cx, y: cy };
+      const pos = positions.get(node.id)!;
       const isSeed = node.createdByStep === 0;
 
       return {
@@ -711,31 +561,35 @@ function ExploreInner() {
 
   // ===== 点击节点时将视图中心移动到该节点 =====
   useEffect(() => {
-    if (!selectedNodeId || !reactFlow) return;
+    if (!selectedNodeId) {
+      if (rfNodes.length) void reactFlow.fitView({ padding: 0.35, duration: 300 });
+      return;
+    }
     const focusedNode = rfNodes.find((n) => n.id === selectedNodeId);
     if (!focusedNode) return;
     const x = focusedNode.position.x + (focusedNode.width || 40) / 2;
     const y = focusedNode.position.y + (focusedNode.height || 40) / 2;
-    reactFlow.setCenter(x, y, { zoom: 1.2, duration: 600 });
+    const width = containerRef.current?.clientWidth ?? 960;
+    reactFlow.setCenter(x, y, { zoom: Math.min(1.2, width / 580), duration: 400 });
   }, [selectedNodeId, reactFlow, rfNodes]);
 
   // ===== ESC 退出聚焦 =====
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') store.setSelectedNode(null);
+      if (e.key === 'Escape' && !exportOpen && !e.isComposing) useExploreStore.getState().setSelectedNode(null);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [store]);
+  }, [exportOpen]);
 
   // ===== 新建探索会话 =====
   const handleCreateSession = async () => {
-    if (!newSeedLabel.trim()) return;
+    if (!newSeedLabel.trim() || creating) return;
+    setCreating(true);
     const session = await store.createSession({ seedLabel: newSeedLabel.trim() });
+    setCreating(false);
     if (session) {
-      await store.loadSession(session.id);
       navigate(`/explore?sessionId=${session.id}`, { replace: true });
-      setShowNewDialog(false);
       setNewSeedLabel('');
     }
   };
@@ -744,7 +598,6 @@ function ExploreInner() {
   const handleArchive = async () => {
     if (!currentSession) return;
     await store.updateSession(currentSession.id, { status: 'archived' });
-    alert('已存入图谱知识库');
   };
 
   // ===== 未登录 =====
@@ -778,7 +631,7 @@ function ExploreInner() {
     return (
       <div className="min-h-screen bg-gradient-to-tr from-zinc-950 via-neutral-950 to-zinc-900 text-zinc-200">
         <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 h-[300px] w-[600px] rounded-full bg-violet-500/[0.04] blur-[120px]" />
-        <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b border-white/[0.03]">
+        <header className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-4 border-b border-white/[0.03]">
           <button onClick={() => navigate('/')} className="flex items-center gap-1.5 text-xs font-mono text-zinc-500 hover:text-violet-300 transition-colors tracking-wider">
             <ArrowLeft className="h-3.5 w-3.5" />
             首页
@@ -801,6 +654,8 @@ function ExploreInner() {
               <p className="text-xs text-zinc-600">输入一个实体作为种子，追问关系，图谱动态生长</p>
             </div>
 
+            <AccountNotice error={error} retry={seedLabel ? undefined : () => setRevision(n => n + 1)}
+              dismiss={() => store.setError(null)} />
             {/* 新建会话 */}
             <div className="rounded-xl border border-violet-500/15 bg-zinc-950/60 p-4 space-y-3">
               <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-zinc-900/60 px-3 py-2 focus-within:border-violet-500/40 transition-all">
@@ -809,14 +664,15 @@ function ExploreInner() {
                   type="text"
                   value={newSeedLabel}
                   onChange={(e) => setNewSeedLabel(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleCreateSession()}
+                  maxLength={255} aria-label="探索主题"
+                  onKeyDown={(e) => !e.nativeEvent.isComposing && e.key === 'Enter' && handleCreateSession()}
                   placeholder="输入种子实体（如：英伟达 / 黄仁勋 / 核聚变）"
                   className="flex-1 bg-transparent text-sm text-zinc-200 placeholder:text-zinc-600 outline-none"
                 />
               </div>
               <button
                 onClick={handleCreateSession}
-                disabled={!newSeedLabel.trim()}
+                disabled={creating || !newSeedLabel.trim()}
                 className={cn(
                   'w-full rounded-lg px-4 py-2 text-sm font-mono tracking-wider transition-all',
                   newSeedLabel.trim()
@@ -824,7 +680,7 @@ function ExploreInner() {
                     : 'bg-zinc-800/40 border border-white/5 text-zinc-600 cursor-not-allowed',
                 )}
               >
-                开始探索 →
+                {creating ? '正在创建…' : '开始探索 →'}
               </button>
             </div>
 
@@ -864,7 +720,7 @@ function ExploreInner() {
       <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 h-[300px] w-[600px] rounded-full bg-violet-500/[0.04] blur-[120px]" />
 
       {/* Header */}
-      <header className="relative z-10 flex items-center justify-between px-6 py-3 border-b border-white/[0.03]">
+      <header className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 border-b border-white/[0.03]">
         <div className="flex items-center gap-3">
           <button onClick={() => navigate('/graph-library')} className="flex items-center gap-1.5 text-xs font-mono text-zinc-500 hover:text-violet-300 transition-colors tracking-wider">
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -873,15 +729,19 @@ function ExploreInner() {
           <div className="h-4 w-px bg-white/10" />
           <div className="flex items-center gap-2">
             <Network className="h-4 w-4 text-violet-400" />
-            <h1 className="font-mono text-sm tracking-[0.2em] text-zinc-200 uppercase truncate max-w-[300px]">
+            <h1 className="font-mono text-sm tracking-[0.2em] text-zinc-200 uppercase truncate max-w-[50vw] sm:max-w-[300px]">
               {currentSession.title}
             </h1>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {visibleSteps.length > 0 && <button disabled={askLoading} onClick={() => setTransfer(true)}
+            className="rounded-lg border border-emerald-500/25 px-2.5 py-1 text-xs text-emerald-300">
+            转入本机知识库
+          </button>}
           {/* 统计 */}
-          <div className="flex items-center gap-3 text-[10px] font-mono text-zinc-600 tracking-wider uppercase">
+          <div className="hidden sm:flex items-center gap-3 text-[11px] font-mono text-zinc-400 tracking-wider uppercase">
             <span className="flex items-center gap-1">
               <Circle className="h-2 w-2 text-emerald-400" />
               {filteredNodes.length} 节点
@@ -896,13 +756,14 @@ function ExploreInner() {
           </div>
 
           {/* 归档按钮 */}
+          {currentSession.status === 'archived' && <span className="text-xs text-violet-300">已归档</span>}
           {currentSession.status === 'active' && (
             <button
-              onClick={handleArchive}
+              disabled={askLoading} onClick={handleArchive}
               className="flex items-center gap-1.5 rounded-lg border border-violet-500/20 bg-violet-500/[0.06] px-2.5 py-1 text-[10px] font-mono text-violet-300 hover:bg-violet-500/15 transition-colors"
             >
               <Archive className="h-3 w-3" />
-              存入知识库
+              归档探索
             </button>
           )}
           {/* 导出按钮 */}
@@ -918,9 +779,14 @@ function ExploreInner() {
       </header>
 
       {/* 图谱区 */}
-      <main className="relative z-10" style={{ height: 'calc(100vh - 65px - 100px)' }}>
+      <main className="relative z-10" style={{ height: 'calc(100dvh - 180px)' }}>
         <div className="relative h-full" ref={containerRef}>
+          {error && <div className="absolute top-0 left-3 right-3 z-40 mx-auto max-w-lg">
+            <AccountNotice error={error} retry={() => setRevision(n => n + 1)} dismiss={() => store.setError(null)} />
+          </div>}
           <ReactFlow
+            nodesDraggable={false}
+            nodesConnectable={false}
             nodes={rfNodes}
             edges={rfEdges}
             nodeTypes={nodeTypes}
@@ -934,10 +800,10 @@ function ExploreInner() {
             proOptions={{ hideAttribution: true }}
           >
             <Background color="#27272a" gap={20} size={1} />
-            <Controls className="!bg-zinc-950/90 !border-white/20 [&_button]:!bg-zinc-900/80 [&_button]:!border-white/20 [&_button]:!text-white [&_button]:!hover:bg-zinc-800/80 [&_button]:!hover:text-violet-300" />
+            <Controls className="[&_svg]:!fill-zinc-200 !bg-zinc-950/90 !border-white/20 [&_button]:!bg-zinc-900/80 [&_button]:!border-white/20 [&_button]:!text-white [&_button]:!hover:bg-zinc-800/80 [&_button]:!hover:text-violet-300" />
             <MiniMap
-              className="!bg-zinc-950/80 !border-white/10"
-              nodeColor={(n) => ENTITY_COLORS[(n.data as any)?.entityType] || '#52525b'}
+              className="!hidden sm:!block !bg-zinc-950/80 !border-white/10"
+              nodeColor={(n) => ENTITY_COLORS[n.data?.entityType || 'null'] || '#52525b'}
               maskColor="rgba(0,0,0,0.7)"
             />
           </ReactFlow>
@@ -946,7 +812,7 @@ function ExploreInner() {
           <BacktrackSlider />
 
           {/* 底部操作提示 */}
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border border-white/[0.06] bg-zinc-950/60 backdrop-blur-sm px-3 py-1">
+          <div className="hidden lg:block absolute bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border border-white/[0.06] bg-zinc-950/60 backdrop-blur-sm px-3 py-1">
             <p className="text-[9px] font-mono text-zinc-600 tracking-wider">
               点击节点追问 · 拖动滑块回溯 · ESC 退出聚焦
             </p>
@@ -955,8 +821,13 @@ function ExploreInner() {
       </main>
 
       {/* 底部追问框 */}
-      <AskDockPanel />
+      <div className="[&_input]:min-w-0 [&_.flex-1]:min-w-0 [&_button]:shrink-0">
+        <AskDockPanel />
+      </div>
 
+      {transfer && <Suspense fallback={<span role="status">正在加载…</span>}>
+        <Transfer steps={visibleSteps} nodes={filteredNodes} edges={filteredEdges} close={() => setTransfer(false)} />
+      </Suspense>}
       {/* 导出图谱弹窗 */}
       {exportOpen && currentSession && (
         <ExportGraphDialog

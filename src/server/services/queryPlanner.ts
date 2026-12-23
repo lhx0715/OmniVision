@@ -1,18 +1,4 @@
-﻿/**
- * 六维并行查询规划（PRD-01 FR-02）
- *
- * 把单一 query 分解为「维度 × 语言」的子查询矩阵，并行 fan-out 到适配器集合。
- * 每个维度对应一张情报卡片的取材方向：
- *   verdict / timeline / achievements / trends / darkside / gameplay
- *
- * 实现：
- * - 主路径：LLM（DeepSeek）生成维度子查询词（复用 researchAgent.callLLM + extractJSON）
- * - 降级路径：LLM 失败/超时 → 模板拼接（按 entityType 分模板）
- *
- * 与 ReAct 循环结合：
- * - 首轮：planQueries 生成 6 维子查询，串行/并行执行（控成本）
- * - 后续轮：decideNextAction 针对缺口维度补搜（单查询，不走 planner）
- */
+/** 按六个卡片维度规划检索词，模型只需提供一次计划。缺漏部分使用对应类型的模板。 */
 import type { EntityType } from '@shared/types.js'
 import type { Dimension } from './sources/types.js'
 import { callLLM, extractJSON } from './llmClient.js'
@@ -34,50 +20,25 @@ export const ALL_DIMENSIONS: Dimension[] = [
   'gameplay',
 ]
 
-/** 维度中文标签（模板拼接用） */
-const DIMENSION_LABELS: Record<Dimension, string> = {
-  verdict: '定性',
-  timeline: '发展历程 关键节点',
-  achievements: '营收 市值 出货量 数据 战绩',
-  trends: '近三年 增长 趋势',
-  darkside: '争议 反垄断 做空 风险',
-  gameplay: '竞争对手 供应链 博弈 利益相关方',
+const keywords: Record<EntityType, Record<Dimension, string>> = {
+  HUMAN: {
+    verdict: '人物 简介', timeline: '经历 时间线', achievements: '代表作 成绩',
+    trends: '历年 数据', darkside: '争议 评价', gameplay: '合作 团队',
+  },
+  ITEM: {
+    verdict: '介绍', timeline: '发展历程', achievements: '关键指标 统计',
+    trends: '历年 趋势', darkside: '局限 风险', gameplay: '产业链 竞争对手',
+  },
+  EVENT: {
+    verdict: '背景 起因', timeline: '大事记', achievements: '规模 数据',
+    trends: '变化 统计', darkside: '影响 局限', gameplay: '参与方 立场',
+  },
 }
 
-/** 维度英文关键词（英文子查询用） */
-const DIMENSION_KEYWORDS_EN: Record<Dimension, string> = {
-  verdict: 'overview company profile',
-  timeline: 'history milestones timeline',
-  achievements: 'revenue market cap financials metrics',
-  trends: 'growth trend 2023 2024 2025',
-  darkside: 'controversy antitrust risk lawsuit',
-  gameplay: 'competitors supply chain stakeholders',
-}
-
-/** 实体类型中英标签（模板拼接用） */
-const ENTITY_LABELS: Record<EntityType, { zh: string; en: string }> = {
-  HUMAN: { zh: '人物', en: 'person' },
-  EVENT: { zh: '事件', en: 'event' },
-  ITEM: { zh: '产品/公司', en: 'company/product' },
-}
-
-/**
- * 模板兜底：LLM 不可用/失败时，按维度+语言拼子查询。
- * 不依赖网络，保证可用性。
- */
 export function templatePlan(query: string, entityType: EntityType): PlannedQuery[] {
-  // 兜底仅生成中文子查询（每维度1子查询，控成本）
-  // entityType 保留用于未来按实体类型差异化兜底，当前统一中文
-  void entityType
-  const plans: PlannedQuery[] = []
-  for (const dim of ALL_DIMENSIONS) {
-    plans.push({
-      dimension: dim,
-      query: `${query} ${DIMENSION_LABELS[dim]}`,
-      lang: 'zh',
-    })
-  }
-  return plans
+  return ALL_DIMENSIONS.map(dimension => ({
+    dimension, query: `${query} ${keywords[entityType][dimension]}`, lang: 'zh',
+  }))
 }
 
 const PLAN_SYSTEM_PROMPT = `你是查询规划器。把用户查询分解为 6 个维度的子查询，每个维度仅生成 1 个子查询。
@@ -118,23 +79,14 @@ export async function planQueries(
   query: string,
   entityType: EntityType,
   timeoutMs = 8000,
+  signal?: AbortSignal,
 ): Promise<PlannedQuery[]> {
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-
-    const content = await Promise.race([
-      callLLM(
-        PLAN_SYSTEM_PROMPT,
-        `查询: ${query}（类型: ${ENTITY_LABELS[entityType].zh}）`,
-        { temperature: 0.3, maxTokens: 800, jsonMode: true },
-      ),
-      new Promise<never>((_, reject) => {
-        controller.signal.addEventListener('abort', () =>
-          reject(new Error('queryPlanner LLM timeout')),
-        )
-      }),
-    ]).finally(() => clearTimeout(timer))
+    const content = await callLLM(
+      PLAN_SYSTEM_PROMPT,
+      `查询: ${query}（类型: ${entityType}）`,
+      { temperature: 0.3, maxTokens: 800, jsonMode: true, timeoutMs, signal },
+    )
 
     const parsed = extractJSON(content) as {
       plans?: Array<{ dimension: string; query?: string; lang?: string }>
@@ -144,7 +96,7 @@ export async function planQueries(
     const plans: PlannedQuery[] = []
     const seenDims = new Set<Dimension>() // 每维度仅取首个，避免 LLM 误返回多语言
     for (const p of rawPlans) {
-      if (typeof p.dimension !== 'string') continue
+      if (typeof p?.dimension !== 'string') continue
       if (!ALL_DIMENSIONS.includes(p.dimension as Dimension)) continue
       const dim = p.dimension as Dimension
       if (seenDims.has(dim)) continue // 每维度仅1子查询
@@ -152,7 +104,7 @@ export async function planQueries(
         seenDims.add(dim)
         plans.push({
           dimension: dim,
-          query: p.query.trim(),
+          query: p.query.trim().slice(0, 300),
           lang: p.lang === 'en' ? 'en' : 'zh',
         })
       }
@@ -169,22 +121,10 @@ export async function planQueries(
       }
     }
 
-    console.log(`[queryPlanner] LLM 规划: ${plans.length} 个子查询`)
     return plans
   } catch (err) {
+    signal?.throwIfAborted()
     console.warn(`[queryPlanner] LLM 规划失败，降级模板:`, (err as Error).message)
     return templatePlan(query, entityType)
   }
-}
-
-/**
- * 按维度分组子查询（供 researchAgent 串行执行每个维度、维度内并行多源）。
- */
-export function groupByDimension(plans: PlannedQuery[]): Map<Dimension, PlannedQuery[]> {
-  const map = new Map<Dimension, PlannedQuery[]>()
-  for (const p of plans) {
-    if (!map.has(p.dimension)) map.set(p.dimension, [])
-    map.get(p.dimension)!.push(p)
-  }
-  return map
 }

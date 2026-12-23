@@ -1,572 +1,311 @@
-/**
- * Mock 情报引擎
- * 根据查询内容生成 5 种情报卡片的模拟数据
- */
-import type {
-  EntityType,
-  VerdictCardData,
-  TimelineCardData,
-  AchievementsCardData,
-  DarksideCardData,
-  GameplayCardData,
-  TrendCardData,
-  IntelCard,
-  IntelSource,
-} from '@shared/types.js'
+import type { ClarifyOption, EntityType, IntelCard, IntelSource } from '@shared/types.js'
+import { DEMO_TOPICS, type DemoTopic } from '../../../shared/demo.js'
 
-interface EntityProfile {
-  verdict: VerdictCardData
-  timeline: TimelineCardData
-  achievements: AchievementsCardData
-  darkside: DarksideCardData
-  gameplay: GameplayCardData
-  trends: TrendCardData
+/** 手工整理的历史切片。所有数值都有明确口径，读者可从卡片下方的链接核对。 */
+interface Profile {
+  type: EntityType
+  aliases: string[]
+  title: string
+  subtitle: string
+  tags: string[]
+  events: [year: string, title: string, description: string][]
+  metrics: [metric: string, label: string, context: string][]
+  trend: [label: string, xLabel: string, yLabel: string, points: [string, number][]]
+  caveats: [title: string, detail: string][]
+  participants: [name: string, position: string, interest: string][]
+  relations: [from: string, to: string, relation: string][]
+  dynamics: string
+  refs: [title: string, url: string][]
 }
 
-// ============== 知识库：已知实体 ==============
-const KNOWLEDGE_BASE: Record<string, { entityType: EntityType; profile: EntityProfile }> = {
+const profiles: Record<DemoTopic, Profile> = {
   马斯克: {
-    entityType: 'HUMAN',
-    profile: {
-      verdict: {
-        title: '现实版钢铁侠：一个把"不可能"当 KPI 的科技狂人',
-        subtitle: '同时操盘五家颠覆性公司的多重创业者，争议与天才并存',
-        tags: ['连续创业者', '首富', '口无遮拦', '火星移民信徒', '工作狂'],
-      },
-      timeline: {
-        events: [
-          { year: '1971', title: '出生于南非比勒陀利亚', description: '少年自学编程，12 岁卖出首款游戏 Blastar，埋下极客基因。' },
-          { year: '1999', title: '创立 X.com，后并 入 PayPal', description: '用 2800 万美元卖掉 Zip2 后押注在线支付，奠定第一桶金。' },
-          { year: '2008', title: 'SpaceX 猎鹰 1 号首次入轨', description: '前三次发射均失败、资金见底，第四次成功逆袭续命航天业。' },
-          { year: '2022', title: '440 亿美元收购 Twitter', description: '大规模裁员、改名 X、复活被封账号，把社交平台变成舆论实验场。' },
-        ],
-      },
-      achievements: {
-        items: [
-          { metric: '$3万亿+', label: '曾触达的个人身家', context: '特斯拉股价高点时登顶全球首富' },
-          { metric: '6家', label: '同时在管的公司', context: 'Tesla / SpaceX / X / Neuralink / Boring / xAI' },
-          { metric: '5000+', label: 'SpaceX 猎鹰火箭累计发射', context: '可回收复用大幅压低发射成本' },
-          { metric: '200万', label: 'Neuralink 已部署电极', context: '脑机接口进入人体临床试验' },
-        ],
-      },
-      darkside: {
-        controversies: [
-          { title: 'Twitter 收购引发的治理混乱', detail: '裁员过半、广告主流失、蓝V收费反复，平台估值一度缩水过半。', severity: 'high' },
-          { title: '直播打游戏级别的口无遮拦', detail: '影响股价的推文引来 SEC 调查，多次被指操纵市场。', severity: 'medium' },
-          { title: '"硬核"企业文化', detail: '要求员工睡工厂、996 成常态，离职率居高不下，被批压榨人力。', severity: 'medium' },
-        ],
-      },
-      gameplay: {
-        stakeholders: [
-          { name: '监管方 SEC/FDA/FAA', position: '裁判', interest: '守住市场、医疗、航空安全底线，频繁约谈' },
-          { name: '散户与机构投资者', position: '燃料', interest: '在叙事与估值之间博弈，情绪化追涨杀跌' },
-          { name: '传统车企与航天巨头', position: '对手', interest: '保住燃油车与发射市场份额，联合游说施压' },
-        ],
-        dynamics: '马斯克的护城河不在技术本身，而在"叙事-融资-兑现"的飞轮：用愿景拉估值，用估值融钱，再用钱兑现承诺，循环加杠杆。',
-        relations: [
-          { from: '监管方 SEC/FDA/FAA', to: '传统车企与航天巨头', relation: '监管' },
-          { from: '传统车企与航天巨头', to: '散户与机构投资者', relation: '竞争' },
-          { from: '散户与机构投资者', to: '监管方 SEC/FDA/FAA', relation: '依赖' },
-        ],
-      },
-      trends: {
-        trends: [
-          { label: 'Tesla 年度交付量(万辆)', points: [{ x: '2018', y: 24.5 }, { x: '2019', y: 36.7 }, { x: '2020', y: 49.9 }, { x: '2021', y: 93.6 }, { x: '2022', y: 131.4 }, { x: '2023', y: 180.8 }] },
-          { label: 'SpaceX 年度发射次数', points: [{ x: '2018', y: 21 }, { x: '2019', y: 13 }, { x: '2020', y: 26 }, { x: '2021', y: 31 }, { x: '2022', y: 61 }, { x: '2023', y: 98 }] },
-        ],
-      },
-    },
+    type: 'HUMAN',
+    aliases: ['Elon Musk', 'Musk', '埃隆·马斯克', '伊隆·马斯克'],
+    title: '马斯克的两条工程路线，从汽车量产到火箭复用',
+    subtitle: '在特斯拉，挑战是把新车型交付给更多人。在 SpaceX，关键是让同一枚火箭能重复执行任务。',
+    tags: ['特斯拉', 'SpaceX', '电动汽车', '火箭复用'],
+    events: [
+      ['2002', '创立 SpaceX', '将商业航天作为新的创业方向。'],
+      ['2004', '加入特斯拉董事会', '参与电动跑车 Roadster 的早期开发。'],
+      ['2008', '两项工程迎来突破', 'Roadster 交付，猎鹰一号成为首枚由私人开发并成功入轨的液体燃料火箭。'],
+      ['2012', 'Model S 上市', '特斯拉把电动车产品线从跑车延伸至轿车。'],
+      ['2015', '推出 Model X', '以运动型多用途车拓展家庭出行市场。'],
+      ['2017', '复用火箭与飞船', 'SpaceX 在这一年分别复飞了猎鹰九号和龙飞船。'],
+      ['2018', '与美国证交会达成和解', '私有化推文引发监管行动，和解条款要求调整公司治理。'],
+      ['2023', '特斯拉全年交付超 180 万辆', '公司公布的全年交付量同比增长约 38%。'],
+    ],
+    metrics: [
+      ['181 万辆', '特斯拉全年交付量', '2023 年，按公司披露取近似值'],
+      ['38%', '交付量同比增幅', '2023 年相较 2022 年'],
+      ['185 万辆', '全年产量', '2023 年生产的车辆总数，约值'],
+      ['48.45 万辆', '第四季度交付量', '2023 年第四季度交付 484,507 辆'],
+    ],
+    trend: ['特斯拉年度交付量', '年份', '交付量（万辆）', [['2021', 93.6], ['2022', 131.4], ['2023', 180.9], ['2024', 178.9]]],
+    caveats: [
+      ['公开表态与信息披露', '2018 年私有化推文事件后，和解条款要求特斯拉加强对重大信息披露的监督。'],
+      ['交付增长如何解读', '销量变化还需结合车型结构、售价和成本判断，单看交付量无法推算盈利。'],
+      ['个人与团队贡献', '交付量和发射记录反映公司整体表现，难以单独衡量某位管理者的贡献。'],
+    ],
+    participants: [
+      ['工程团队', '研发与制造', '平衡新功能、可靠性与生产节奏。'],
+      ['投资者', '出资方', '关注规模扩大后利润和现金流的变化。'],
+      ['监管机构', '监督者', '要求上市公司及时、准确披露重大信息。'],
+    ],
+    relations: [['投资者', '工程团队', '出资'], ['监管机构', '投资者', '保护']],
+    dynamics: '规模扩大可以摊薄研发投入，也会提高对供应链和质量控制的要求。交付量增长需要和这些成本放在一起看。',
+    refs: [
+      ['特斯拉 · 董事履历', 'https://ir.tesla.com/corporate/elon-musk'],
+      ['特斯拉 · 马斯克与 SpaceX 的工程里程碑', 'https://www.tesla.com/elon-musk'],
+      ['美国证交会 · 2018 年和解条款', 'https://www.sec.gov/newsroom/press-releases/2018-226'],
+      ['特斯拉 · 2021 年交付数据', 'https://ir.tesla.com/press-release/tesla-q4-2021-vehicle-production-deliveries'],
+      ['特斯拉 · 2022 年交付数据', 'https://ir.tesla.com/press-release/tesla-vehicle-production-deliveries-and-date-financial-results-webcast-fourth-quarter'],
+      ['特斯拉 · 2023 年交付数据', 'https://ir.tesla.com/press-release/tesla-vehicle-production-deliveries-and-date-financial-results-webcast-fourth-quarter-2023'],
+      ['特斯拉 · 2024 年交付数据', 'https://ir.tesla.com/press-release/tesla-fourth-quarter-2024-production-deliveries-and-deployments'],
+    ],
   },
-
   乔布斯: {
-    entityType: 'HUMAN',
-    profile: {
-      verdict: {
-        title: '把科技翻译成艺术的产品暴君',
-        subtitle: '苹果帝国的灵魂人物，用偏执和品味重塑了个人计算、音乐与手机',
-        tags: ['产品暴君', '极简主义', '现实扭曲力场', '设计驱动', '传奇离世'],
-      },
-      timeline: {
-        events: [
-          { year: '1976', title: '在车库创立苹果', description: '与沃兹尼亚克在父母车库组装 Apple I，开启个人电脑时代。' },
-          { year: '1985', title: '被自己创办的公司扫地出门', description: '与董事会及 CEO 决裂，离开苹果创立 NeXT，蛰伏十二年。' },
-          { year: '1997', title: '回归濒死的苹果', description: '苹果收购 NeXT，乔布斯以 iCEO 身份归来，砍掉 70% 产品线。' },
-          { year: '2007', title: '发布初代 iPhone', description: '用多点触控干掉键盘，重新定义手机，开启移动互联网十年。' },
-        ],
-      },
-      achievements: {
-        items: [
-          { metric: '3次', label: '改变世界的品类', context: '个人电脑 / 数字音乐 / 智能手机' },
-          { metric: '$3万亿', label: '苹果公司峰值市值', context: '成为全球市值最高的公司之一' },
-          { metric: '4款', label: 'i 系列爆款', context: 'iMac / iPod / iPhone / iPad' },
-          { metric: '345项', label: '署名核心专利', context: '从包装盒到系统交互均有覆盖' },
-        ],
-      },
-      darkside: {
-        controversies: [
-          { title: '否认亲生女儿', detail: '早年拒绝承认女儿 Lisa，甚至曾在法庭上谎称自己不育。', severity: 'high' },
-          { title: '产品暴君式管理', detail: '对下属极尽羞辱，"现实扭曲力场"既是魔力也是PUA。', severity: 'medium' },
-          { title: '囤积期权倒签丑闻', detail: '曾被卷入期权倒签事件，公司内部调查虽未追责但声誉受损。', severity: 'low' },
-        ],
-      },
-      gameplay: {
-        stakeholders: [
-          { name: '设计师团队', position: '执行', interest: '在暴君式压力下被逼出代表作' },
-          { name: '供应链与代工方', position: '下游', interest: '被极限压价、要求极致工艺' },
-          { name: '竞争对手微软/谷歌', position: '对手', interest: '用开放生态对抗苹果封闭体验' },
-        ],
-        dynamics: '乔布斯的底层逻辑是"站在科技与人文的十字路口"：用闭环体验和极致取舍，让产品成为信仰，让用户为身份认同而非参数买单。',
-        relations: [
-          { from: '设计师团队', to: '供应链与代工方', relation: '依赖' },
-          { from: '竞争对手微软/谷歌', to: '设计师团队', relation: '对立' },
-          { from: '供应链与代工方', to: '竞争对手微软/谷歌', relation: '竞争' },
-        ],
-      },
-      trends: {
-        trends: [
-          { label: '苹果年营收(亿美元)', points: [{ x: '2001', y: 53 }, { x: '2005', y: 139 }, { x: '2007', y: 246 }, { x: '2010', y: 652 }, { x: '2011', y: 1082 }] },
-          { label: 'iPod 累计销量(百万台)', points: [{ x: '2002', y: 0.4 }, { x: '2004', y: 10 }, { x: '2006', y: 88 }, { x: '2008', y: 174 }, { x: '2010', y: 275 }] },
-        ],
-      },
-    },
+    type: 'HUMAN',
+    aliases: ['Steve Jobs', 'Jobs', '史蒂夫·乔布斯', 'Steve Jobs 史蒂夫·乔布斯'],
+    title: '乔布斯把买歌、听歌和随身携带连成了一件事',
+    subtitle: '从 Macintosh 到 iPod 和 iPhone，他推动苹果把硬件、软件与内容服务放在一起设计。',
+    tags: ['苹果', 'iPhone', 'iPod', 'iTunes', '产品设计'],
+    events: [
+      ['1976', '共同创办苹果', '与沃兹尼亚克等人投身个人计算机行业。'],
+      ['1984', '推出 Macintosh', '通过图形界面和鼠标降低个人电脑的使用门槛。'],
+      ['1985', '离开苹果', '随后创立 NeXT，后来也参与了皮克斯的发展。'],
+      ['1997', '重返苹果', '苹果收购 NeXT，其软件技术成为新一代操作系统的基础。'],
+      ['2001', '发布 iPod', '一台随身设备能装下约一千首歌。'],
+      ['2003', '开设 iTunes 音乐商店', '用户可以按首购买和下载数字音乐。'],
+      ['2007', '发布初代 iPhone', '把手机、音乐播放器和互联网通信功能整合到一台设备。'],
+      ['2010', '音乐商店跨过百亿首', '苹果宣布 iTunes 累计售出 100 亿首歌曲。'],
+    ],
+    metrics: [
+      ['1,000 首', '初代 iPod 容量', '2001 年发布时苹果给出的估算'],
+      ['100 万+', '歌曲首周销量', '2003 年 iTunes 音乐商店上线首周'],
+      ['10 亿首', '累计下载里程碑', '2006 年 2 月达到'],
+      ['100 亿首', '累计售出歌曲', '2010 年 2 月达到'],
+    ],
+    trend: ['iTunes 歌曲累计销量里程碑', '公告时间', '累计销量（亿首）', [['2005-07', 5], ['2006-02', 10], ['2007-01', 20], ['2010-02', 100]]],
+    caveats: [
+      ['创始人的管理边界', '乔布斯在斯坦福演讲中谈到自己与管理层的分歧，以及离开苹果后如何重新创业。'],
+      ['软硬件整合的代价', '设备与商店紧密配合方便购买和同步，也可能增加更换设备时迁移内容的成本。'],
+      ['下载量的局限', '累计销量反映付费下载规模，无法据此判断有多少独立用户或每位创作者获得多少收入。'],
+    ],
+    participants: [
+      ['苹果', '平台方', '让内容服务与硬件体验相互促进。'],
+      ['音乐版权方', '内容提供者', '希望扩大付费市场并获得合理分成。'],
+      ['听众', '用户', '看重选曲范围、购买价格和跨设备使用的便利性。'],
+    ],
+    relations: [['音乐版权方', '苹果', '授权'], ['苹果', '听众', '销售'], ['听众', '音乐版权方', '需求']],
+    dynamics: '播放器提高了购买数字音乐的吸引力，内容越丰富，设备的使用价值也越高。双方能否持续合作取决于授权与分成安排。',
+    refs: [
+      ['斯坦福大学 · 乔布斯 2005 年演讲原稿', 'https://news.stanford.edu/stories/2005/06/youve-got-find-love-jobs-says'],
+      ['苹果 · 初代 iPod 发布', 'https://www.apple.com/newsroom/2001/10/23Apple-Presents-iPod/'],
+      ['苹果 · 音乐商店上线第一周', 'https://www.apple.com/newsroom/2003/05/05iTunes-Music-Store-Sells-Over-One-Million-Songs-in-First-Week/'],
+      ['苹果 · iTunes 下载量达 5 亿首', 'https://www.apple.com/newsroom/2005/07/18iTunes-Music-Store-Downloads-Top-Half-a-Billion-Songs/'],
+      ['苹果 · iTunes 下载量达 10 亿首', 'https://www.apple.com/newsroom/2006/02/23iTunes-Music-Store-Downloads-Top-One-Billion-Songs/'],
+      ['苹果 · iTunes 销量超 20 亿首', 'https://www.apple.com/newsroom/2007/01/09iTunes-Store-Tops-Two-Billion-Songs/'],
+      ['苹果 · iTunes 销量达 100 亿首', 'https://www.apple.com/newsroom/2010/02/25iTunes-Store-Tops-10-Billion-Songs-Sold/'],
+    ],
   },
-
+  iPhone: {
+    type: 'ITEM',
+    aliases: ['苹果手机', 'Apple iPhone', 'Apple Inc. 苹果公司 iPhone'],
+    title: 'iPhone 早期的增长，从一块多点触控屏开始',
+    subtitle: '初代 iPhone 把电话、音乐与互联网放在同一块屏幕上。从 2011 到 2014 年，新机首周末销量持续上升。',
+    tags: ['乔布斯', '苹果', '智能手机', '多点触控'],
+    events: [
+      ['2007', '首款 iPhone 亮相', '用户通过手指直接操作屏幕上的电话、音乐和浏览器。'],
+      ['2011', 'iPhone 4S 开售', '苹果公布首周末销量超过 400 万部。'],
+      ['2012', 'iPhone 5 开售', '三天内销量超过 500 万部。'],
+      ['2013', '5s 与 5c 同步发售', '苹果将两款新设备合并统计，首周末售出约 900 万部。'],
+      ['2014', '6 与 6 Plus 推向市场', '两款新机首周末销量突破 1,000 万部。'],
+    ],
+    metrics: [
+      ['3.5 英寸', '初代屏幕对角线', '2007 年发布参数'],
+      ['3 类', '初代整合的功能', '电话、音乐播放器、互联网通信'],
+      ['900 万部', '5s 与 5c 首发销量', '2013 年开售前三天'],
+      ['1,000 万+', '6 与 6 Plus 首发销量', '2014 年开售前三天'],
+    ],
+    trend: ['历代新机首周末销量（约）', '发布年份', '销量（万部）', [['2011', 400], ['2012', 500], ['2013', 900], ['2014', 1000]]],
+    caveats: [
+      ['上市市场存在差异', '首发国家和地区范围不同，会影响前三天的销量。'],
+      ['多机型合并统计', '5s 和 5c 合计销量无法说明任一单款的受欢迎程度。'],
+      ['首发热度与全年需求', '库存和预订量影响开售表现，全年需求还取决于后续供货与竞争情况。'],
+    ],
+    participants: [
+      ['苹果', '产品设计', '把硬件能力和系统体验结合起来。'],
+      ['运营商', '销售与网络', '以设备捆绑和网络服务吸引用户。'],
+      ['消费者', '购买者', '在使用体验、机型和价格间做选择。'],
+    ],
+    relations: [['苹果', '运营商', '合作'], ['运营商', '消费者', '服务'], ['苹果', '消费者', '销售']],
+    dynamics: '增加机型有助于覆盖不同需求，也使库存分配更复杂。比较首周末销量时，应同步核对首发市场与机型数量。',
+    refs: [
+      ['苹果 · 2007 年初代 iPhone 发布', 'https://www.apple.com/newsroom/2007/01/09Apple-Reinvents-the-Phone-with-iPhone/'],
+      ['苹果 · iPhone 4S 首周末销量', 'https://www.apple.com/newsroom/2011/10/17iPhone-4S-First-Weekend-Sales-Top-Four-Million/'],
+      ['苹果 · iPhone 5 首周末销量', 'https://www.apple.com/newsroom/2012/09/24iPhone-5-First-Weekend-Sales-Top-Five-Million/'],
+      ['苹果 · 5s 与 5c 首周末销量', 'https://www.apple.com/newsroom/2013/09/23First-Weekend-iPhone-Sales-Top-Nine-Million-Sets-New-Record/'],
+      ['苹果 · 6 与 6 Plus 首周末销量', 'https://www.apple.com/ca/newsroom/2014/09/22First-Weekend-iPhone-Sales-Top-10-Million-Set-New-Record/'],
+    ],
+  },
   比特币: {
-    entityType: 'ITEM',
-    profile: {
-      verdict: {
-        title: '一种靠共识续命的数字黄金',
-        subtitle: '中本聪创造的点对点电子现金，从极客玩具演变为机构资产',
-        tags: ['去中心化', '抗审查', '高波动', '数字黄金', '2100万上限'],
-      },
-      timeline: {
-        events: [
-          { year: '2008', title: '中本聪发布白皮书', description: '《比特币：一种点对点电子现金系统》在密码学邮件列表问世。' },
-          { year: '2010', title: '比特币披萨日', description: '程序员用 1 万 BTC 换了两张披萨，第一次给比特币定价。' },
-          { year: '2017', title: '首次冲上 2 万美元', description: 'ICO 狂热推动牛市，随后崩跌 80%，进入加密寒冬。' },
-          { year: '2024', title: '现货 ETF 获批 + 减半', description: '机构资金通过合规通道涌入，第四次减半后供给进一步收紧。' },
-        ],
-      },
-      achievements: {
-        items: [
-          { metric: '2100万枚', label: '总量硬上限', context: '通过算法通缩抗通胀，被称数字黄金' },
-          { metric: '$7万+', label: '单枚价格峰值', context: '2024 年现货 ETF 获批后创历史新高' },
-          { metric: '7000+', label: '全球可交易节点', context: '遍布六大洲的完整节点维持网络共识' },
-          { metric: '19次', label: '最高"死亡"次数', context: '主流媒体已宣告其"死亡"上百次仍存活' },
-        ],
-      },
-      darkside: {
-        controversies: [
-          { title: '巨量能源消耗', detail: 'PoW 挖矿年耗电量一度超过中型国家，被指加剧碳排放。', severity: 'high' },
-          { title: '洗钱与暗网温床', detail: '丝绸之路、勒索软件长期以比特币结算，监管紧盯。', severity: 'high' },
-          { title: '剧烈波动与爆仓', detail: '数倍涨跌家常便饭，杠杆玩家频繁爆仓血本无归。', severity: 'medium' },
-        ],
-      },
-      gameplay: {
-        stakeholders: [
-          { name: '矿工与矿池', position: '生产者', interest: '争夺出块奖励与手续费，电费即成本' },
-          { name: '机构与 ETF 资金', position: '增量燃料', interest: '用合规通道把比特币纳入资产配置' },
-          { name: '各国监管', position: '裁判', interest: '在创新与金融稳定、反洗钱之间反复拉扯' },
-        ],
-        dynamics: '比特币的底层逻辑是"用算力换信任"：把对中心化机构的信任，转化为对数学与共识的信任，稀缺性叙事是价格的锚。',
-        relations: [
-          { from: '各国监管', to: '矿工与矿池', relation: '监管' },
-          { from: '矿工与矿池', to: '机构与 ETF 资金', relation: '依赖' },
-          { from: '机构与 ETF 资金', to: '各国监管', relation: '对立' },
-        ],
-      },
-      trends: {
-        trends: [
-          { label: 'BTC 年末价格(美元)', points: [{ x: '2017', y: 14156 }, { x: '2018', y: 3742 }, { x: '2019', y: 7194 }, { x: '2020', y: 28949 }, { x: '2021', y: 46306 }, { x: '2022', y: 16547 }, { x: '2023', y: 42258 }] },
-        ],
-      },
-    },
+    type: 'ITEM',
+    aliases: ['BTC', 'Bitcoin'],
+    title: '比特币的新增供应如何逐步减慢',
+    subtitle: '每经过 21 万个区块，单个区块可发行的新币减半。2009 至 2024 年间，这项补贴从 50 BTC 降至 3.125 BTC。',
+    tags: ['区块奖励', '数字货币', '减半', '交易费'],
+    events: [
+      ['2009', '网络启动', '初始区块补贴为 50 BTC。'],
+      ['2012', '首次减半', '区块高度达到 210,000，补贴降至 25 BTC。'],
+      ['2016', '第二次减半', '区块高度达到 420,000，补贴降至 12.5 BTC。'],
+      ['2020', '第三次减半', '区块高度达到 630,000，补贴降至 6.25 BTC。'],
+      ['2024', '第四次减半', '区块高度达到 840,000，补贴降至 3.125 BTC。'],
+    ],
+    metrics: [
+      ['2,100 万', '发行上限（枚）', '按协议规则取近似值'],
+      ['21 万', '减半间隔（区块）', '历次减半相隔的区块数'],
+      ['10 分钟', '目标平均出块间隔', '单个区块实际耗时会波动'],
+      ['3.125 BTC', '第四次减半后的补贴', '每个区块，不含交易费'],
+    ],
+    trend: ['减半年份的区块补贴', '年份', '补贴（BTC / 区块）', [['2009', 50], ['2012', 25], ['2016', 12.5], ['2020', 6.25], ['2024', 3.125]]],
+    caveats: [
+      ['时间只能估算', '减半取决于区块高度，未来的具体日期会随实际出块速度变化。'],
+      ['补贴与总收入有区别', '矿工还可以获得交易费，补贴减半并不意味着收入同步减半。'],
+      ['发行规则无法预测行情', '供应增速由协议规定，市场需求、流动性和价格仍会变化。'],
+    ],
+    participants: [
+      ['矿工', '提供算力', '在补贴、交易费和运行成本之间寻找平衡。'],
+      ['节点运营者', '核对记录', '依据共同使用的规则验证区块。'],
+      ['用户', '发起交易', '权衡支付的手续费与等待交易确认的时间。'],
+    ],
+    relations: [['用户', '矿工', '付费'], ['矿工', '节点运营者', '广播'], ['节点运营者', '用户', '验证']],
+    dynamics: '随着补贴逐步减少，交易费在矿工收入中的相对重要性可能上升。实际占比取决于用户需求。',
+    refs: [
+      ['Bitcoin.org · 历次减半数据', 'https://bitcoin.org/en/halving'],
+      ['Bitcoin Wiki · 发行计划与区块补贴', 'https://en.bitcoin.it/Controlled_supply'],
+    ],
   },
-
-  iphone: {
-    entityType: 'ITEM',
-    profile: {
-      verdict: {
-        title: '重新定义手机的工业艺术品',
-        subtitle: '多点触控干掉键盘，开启移动互联网十年红利',
-        tags: ['多点触控', 'App生态', '高端旗舰', '设计驱动', '闭环体验'],
-      },
-      timeline: {
-        events: [
-          { year: '2007', title: '初代 iPhone 发布', description: '乔布斯用一台没有键盘的手机震惊世界，被称为"上帝手机"。' },
-          { year: '2008', title: 'App Store 上线', description: '第三方应用生态爆发，从此手机取代 PC 成第一计算入口。' },
-          { year: '2014', title: 'iPhone 6 转向大屏', description: '4.7/5.5 寸大屏一战封神，奠定后续多年销量神话。' },
-          { year: '2023', title: 'USB-C 替代 Lightning', description: '欧盟监管倒逼换接口，iPhone 15 正式告别专属接口。' },
-        ],
-      },
-      achievements: {
-        items: [
-          { metric: '23亿+', label: '全球累计销量', context: '自 2007 年以来累计出货量' },
-          { metric: '$2000亿', label: '年营收量级', context: 'iPhone 单品营收长期占苹果半壁江山' },
-          { metric: '180万+', label: 'App Store 应用数', context: '全球最大移动应用分发平台' },
-          { metric: '90%+', label: '高端市场份额', context: '在 600 美元以上机型中长期垄断' },
-        ],
-      },
-      darkside: {
-        controversies: [
-          { title: '价格逐年攀升', detail: 'Pro Max 顶配破万元成常态，被讽"理财手机"。', severity: 'medium' },
-          { title: '创新挤牙膏', detail: '近年迭代多为影像与芯片微调，被批"换壳再卖"。', severity: 'medium' },
-          { title: '生态封闭与"苹果税"', detail: '30% 抽成与支付限制引发全球反垄断围攻。', severity: 'high' },
-        ],
-      },
-      gameplay: {
-        stakeholders: [
-          { name: '苹果自身', position: '平台方', interest: '通过硬件+系统+商店闭环锁住用户与利润' },
-          { name: '开发者', position: '内容供给', interest: '在庞大流量与高昂抽成间做权衡' },
-          { name: '安卓阵营', position: '对手', interest: '用开放与性价比争夺中低端与新兴市场' },
-        ],
-        dynamics: 'iPhone 的底层逻辑是"用硬件做入口、用生态做护城河"：单品利润率行业第一，闭环体验把用户锁在苹果宇宙里持续变现。',
-        relations: [
-          { from: '苹果自身', to: '开发者', relation: '监管' },
-          { from: '开发者', to: '安卓阵营', relation: '竞争' },
-          { from: '安卓阵营', to: '苹果自身', relation: '对立' },
-        ],
-      },
-      trends: {
-        trends: [
-          { label: 'iPhone 年度出货量(百万台)', points: [{ x: '2014', y: 192 }, { x: '2015', y: 231 }, { x: '2016', y: 211 }, { x: '2018', y: 209 }, { x: '2020', y: 206 }, { x: '2021', y: 235 }, { x: '2023', y: 228 }] },
-          { label: '苹果年营收(十亿美元)', points: [{ x: '2015', y: 233 }, { x: '2017', y: 229 }, { x: '2019', y: 260 }, { x: '2021', y: 365 }, { x: '2023', y: 383 }] },
-        ],
-      },
-    },
+  '2008 年金融危机': {
+    type: 'EVENT',
+    aliases: ['金融危机', '次贷危机', '2008年全球金融危机', '2008金融危机', '全球金融危机', '2008 financial crisis'],
+    title: '美国住房市场的下行如何传导到就业',
+    subtitle: '美国经济于 2007 年 12 月进入衰退。到 2009 年 6 月衰退结束后，就业市场仍然承压。',
+    tags: ['住房市场', '信贷', '失业率', '美联储'],
+    events: [
+      ['2006', '房价从高位回落', '美国房价在年中达到高位，随后走低。'],
+      ['2007', '经济进入衰退', '美国 12 月失业率为 5.0%。'],
+      ['2008', '金融市场承压', '11 月，美联储宣布将购买机构抵押贷款支持证券等资产。'],
+      ['2009.06', '经济衰退结束', '美国经济活动触底，劳动力市场尚未同步恢复。'],
+      ['2009.10', '失业率达到 10.0%', '高失业率持续影响家庭收入和消费。'],
+    ],
+    metrics: [
+      ['18 个月', '美国衰退持续时间', '2007 年 12 月至 2009 年 6 月'],
+      ['约 30%', '美国平均房价跌幅', '从 2006 年中高位至 2009 年中'],
+      ['57%', '标普 500 指数跌幅', '2007 年 10 月高点至 2009 年 3 月低点'],
+      ['10.0%', '美国失业率高点', '2009 年 10 月，经季节调整'],
+    ],
+    trend: ['美国失业率（经季节调整）', '月份', '失业率（%）', [['2007-12', 5], ['2009-06', 9.5], ['2009-10', 10]]],
+    caveats: [
+      ['经济复苏与就业错位', '判断危机何时结束，需要区分整体经济活动与就业指标。'],
+      ['全国均值掩盖地区差异', '住房市场表现各地有别，全美平均跌幅不能用于推算单套住房损失。'],
+      ['时间区间不同', '房价和股指的起止点不同，直接比较跌幅会忽略持续时间。'],
+    ],
+    participants: [
+      ['家庭', '借款人', '房价下行时仍需按期偿还贷款。'],
+      ['金融机构', '信贷提供者', '处理资产损失并保证自身融资。'],
+      ['美联储', '中央银行', '缓解金融市场流动性压力，支持经济活动。'],
+    ],
+    relations: [['美联储', '金融机构', '监管'], ['金融机构', '家庭', '贷款']],
+    dynamics: '住房贬值削弱抵押品价值，放贷趋紧又可能压低消费和投资。收入下滑时，借款家庭还会面临更大的还款压力。',
+    refs: [
+      ['美联储历史资料 · 2007 至 2009 年美国经济衰退', 'https://www.federalreservehistory.org/essays/great-recession-of-200709'],
+      ['美国劳工统计局 · 衰退期间的就业数据', 'https://www.bls.gov/spotlight/2012/the-recession-of-2007-2009/home.htm'],
+    ],
   },
-
-  金融危机: {
-    entityType: 'EVENT',
-    profile: {
-      verdict: {
-        title: '一次杠杆狂欢后的系统性清算',
-        subtitle: '次贷崩塌引发的全球流动性危机，重塑了金融监管与央行角色',
-        tags: ['次贷', '系统性风险', '去杠杆', '救市', '大而不能倒'],
-      },
-      timeline: {
-        events: [
-          { year: '2007', title: '次贷违约潮浮现', description: '美国次级按揭大规模违约，新世纪金融破产，危机初露端倪。' },
-          { year: '2008.9', title: '雷曼兄弟倒闭', description: '158 年老牌投行倒下，货币市场冻结，全球股市崩盘。' },
-          { year: '2008.10', title: '全球协同救市', description: '美联储 QE、TARP 7000 亿注资、各国央行同步降息托底。' },
-          { year: '2010', title: ' Dodd-Frank 法案落地', description: '沃克尔规则、压力测试登场，金融监管进入强约束时代。' },
-        ],
-      },
-      achievements: {
-        items: [
-          { metric: '$22万亿', label: '全球股市蒸发市值', context: '2008 年全球股市一年内缩水近半' },
-          { metric: '4万亿美元', label: '美联储 QE 规模', context: '三轮量化宽松重塑资产负债表' },
-          { metric: '500+', label: '倒闭美国银行', context: '2008-2012 年间被 FDIC 接管的银行数' },
-          { metric: '8.7%', label: '美国峰值失业率', context: '2009 年 10 月触及危机后最高点' },
-        ],
-      },
-      darkside: {
-        controversies: [
-          { title: '"大而不能倒"的道德风险', detail: '救助华尔街却让纳税人买单，主事者鲜被追责。', severity: 'high' },
-          { title: '评级机构集体失灵', detail: 'AAA 评级给垃圾次贷，事后仅被罚款了事。', severity: 'high' },
-          { title: '贫富分化加剧', detail: '救市推高资产价格，有钱人先回血，普通人长期失业。', severity: 'medium' },
-        ],
-      },
-      gameplay: {
-        stakeholders: [
-          { name: '投行与商业银行', position: '肇事者+受益者', interest: '高风险赚钱、出事要救市' },
-          { name: '美联储与各国央行', position: '最后贷款人', interest: '稳流动性、防通缩，承受通胀副作用' },
-          { name: '普通纳税人', position: '买单者', interest: '承担失业与房价下跌，却极少获补偿' },
-        ],
-        dynamics: '危机的底层逻辑是"私人收益、社会化损失"：杠杆上行时利润归资本，崩盘时成本由全民承担，监管一直在追着创新跑。',
-        relations: [
-          { from: '美联储与各国央行', to: '投行与商业银行', relation: '监管' },
-          { from: '投行与商业银行', to: '普通纳税人', relation: '依赖' },
-          { from: '普通纳税人', to: '美联储与各国央行', relation: '依赖' },
-        ],
-      },
-      trends: {
-        trends: [
-          { label: '美国失业率(%)', points: [{ x: '2007', y: 4.6 }, { x: '2008', y: 5.8 }, { x: '2009', y: 9.3 }, { x: '2010', y: 9.6 }, { x: '2011', y: 8.9 }, { x: '2012', y: 8.1 }, { x: '2013', y: 7.4 }] },
-          { label: '美联储基准利率(%)', points: [{ x: '2006', y: 5.24 }, { x: '2007', y: 5.02 }, { x: '2008', y: 1.92 }, { x: '2009', y: 0.16 }, { x: '2010', y: 0.18 }, { x: '2011', y: 0.1 }] },
-        ],
-      },
-    },
-  },
-
   世界杯: {
-    entityType: 'EVENT',
-    profile: {
-      verdict: {
-        title: '每四年点燃一次的全球狂欢',
-        subtitle: '国家荣誉与商业资本共舞的超级体育 IP',
-        tags: ['体育IP', '国家荣誉', '商业盛宴', '四年一届', '全球直播'],
-      },
-      timeline: {
-        events: [
-          { year: '1930', title: '首届乌拉圭世界杯', description: '13 支队伍参赛，乌拉圭本土夺冠，揭开世界杯百年序章。' },
-          { year: '1970', title: '彩色电视时代的墨西哥', description: '首次全球卫星直播、首次彩色转播，世界杯成为全球现象。' },
-          { year: '2022', title: '卡塔尔冬季世界杯', description: '首次冬季举办、首个中东东道主，阿根廷梅西圆梦封王。' },
-          { year: '2026', title: '美加墨三国联办', description: '首次由三国联合主办、扩军至 48 队，赛制大改。' },
-        ],
-      },
-      achievements: {
-        items: [
-          { metric: '50亿+', label: '累计观众人次', context: '2022 决赛全球约 15 亿人观看' },
-          { metric: '$75亿', label: '单届商业收入', context: 'FIFA 一届周期营收量级' },
-          { metric: '48支', label: '2026 参赛队伍', context: '从 32 队扩军为 48 队' },
-          { metric: '22届', label: '已举办届数', context: '仅 8 个国家曾捧起大力神杯' },
-        ],
-      },
-      darkside: {
-        controversies: [
-          { title: '东道主申办腐败', detail: '2018/2022 申办过程深陷行贿丑闻，多名 FIFA 高管落马。', severity: 'high' },
-          { title: '场馆建设劳工问题', detail: '卡塔尔被指剥削外籍劳工，疑有数千工人伤亡。', severity: 'high' },
-          { title: '赛事泡沫与白象球场', detail: '巨额场馆赛后闲置，东道主财政与税收承压。', severity: 'medium' },
-        ],
-      },
-      gameplay: {
-        stakeholders: [
-          { name: 'FIFA', position: '操盘者', interest: '最大化转播与赞助收入，维持垄断地位' },
-          { name: '东道主国家', position: '承销商', interest: '提升国家形象、拉动旅游，承受场馆成本' },
-          { name: '赞助商与转播商', position: '金主', interest: '借全球流量做品牌曝光与会员变现' },
-        ],
-        dynamics: '世界杯的底层逻辑是"国家荣誉变现"：把爱国主义情绪包装成可售卖的注意力，FIFA 坐收渔利，足球成了最赚钱的四年一遇生意。',
-        relations: [
-          { from: 'FIFA', to: '东道主国家', relation: '监管' },
-          { from: '东道主国家', to: '赞助商与转播商', relation: '依赖' },
-          { from: '赞助商与转播商', to: 'FIFA', relation: '依赖' },
-        ],
-      },
-      trends: {
-        trends: [
-          { label: 'FIFA 单届营收(亿美元)', points: [{ x: '2006', y: 26 }, { x: '2010', y: 39 }, { x: '2014', y: 48 }, { x: '2018', y: 53 }, { x: '2022', y: 75 }] },
-          { label: '决赛全球观众(亿人)', points: [{ x: '2006', y: 7.15 }, { x: '2010', y: 9.07 }, { x: '2014', y: 10.7 }, { x: '2018', y: 11.2 }, { x: '2022', y: 15 }] },
-        ],
-      },
-    },
+    type: 'EVENT',
+    aliases: ['男足世界杯', '足球世界杯', 'FIFA World Cup', 'World Cup'],
+    title: '从 13 支球队到 32 支，男足世界杯如何扩容',
+    subtitle: '回顾 1930 至 2022 年决赛圈的参赛规模，看看名额增加如何改变比赛组织和球队机会。',
+    tags: ['国际足联', '足球', '阿根廷', '赛事组织'],
+    events: [
+      ['1930', '首届比赛在乌拉圭举办', '13 支国家队参加决赛圈比赛。'],
+      ['1954', '瑞士世界杯', '此后连续八届比赛均有 16 支球队参赛。'],
+      ['1982', '西班牙世界杯', '决赛圈扩至 24 支球队。'],
+      ['1998', '法国世界杯', '决赛圈进一步增加到 32 支球队。'],
+      ['2002', '韩国和日本联合举办', '赛事在两国举行，参赛规模维持 32 队。'],
+      ['2022', '阿根廷在卡塔尔夺冠', '继 1978 年和 1986 年后，阿根廷第三次赢得世界杯。'],
+    ],
+    metrics: [
+      ['13 支', '首届参赛队伍', '1930 年乌拉圭'],
+      ['24 支', '首次扩至 24 队', '1982 年西班牙'],
+      ['32 支', '2022 年参赛规模', '从 1998 年起连续七届维持相同规模'],
+      ['3 次', '阿根廷夺冠次数', '截至 2022 年'],
+    ],
+    trend: ['部分届次的决赛圈参赛规模', '举办年份', '球队数（支）', [['1930', 13], ['1954', 16], ['1982', 24], ['1998', 32], ['2022', 32]]],
+    caveats: [
+      ['样本年份间距不同', '图表选取部分届次。早期参赛队伍曾有增减，规模没有逐届上升。'],
+      ['跨届成绩难直接比较', '参赛规模、赛制和对手的变化，都会影响一支球队的晋级机会。'],
+      ['举办成本', '更多参赛队伍意味着更复杂的住宿、交通和场馆调度。'],
+    ],
+    participants: [
+      ['国际足联', '赛事组织者', '协调名额分配与赛制安排。'],
+      ['东道主', '承办者', '在场馆建设、旅游收益和赛后利用之间取舍。'],
+      ['参赛队伍', '竞技主体', '争取参赛席位，并适应赛程和场地。'],
+    ],
+    relations: [['国际足联', '东道主', '合作'], ['东道主', '参赛队伍', '接待'], ['国际足联', '参赛队伍', '组织']],
+    dynamics: '扩军让更多国家队有机会参赛，也会增加赛事组织难度。名额如何分配与赛制怎样调整直接影响不同地区的机会。',
+    refs: [
+      ['国际足联 · 历届世界杯参赛队伍数量', 'https://www.fifa.com/pt/articles/numero-selecoes-copa-do-mundo-historia'],
+      ['国际足联 · 阿根廷在卡塔尔夺冠回顾', 'https://www.fifa.com/es/articles/que-seleccion-gano-la-ultima-copa-mundial-de-la-fifa-qatar-2022'],
+    ],
   },
 }
 
-// ============== 通用回退生成器（基于查询关键词动态拼装） ==============
+const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
 
-function pickByEntity<T>(entityType: EntityType, human: T, event: T, item: T): T {
-  switch (entityType) {
-    case 'HUMAN':
-      return human
-    case 'EVENT':
-      return event
-    case 'ITEM':
-      return item
-  }
+export function demoOptions(query: string): ClarifyOption[] {
+  if (!['苹果', 'apple'].includes(normalize(query))) return []
+  return (['iPhone', '乔布斯'] as const).map(topic => ({
+    label: topic, searchQuery: topic, entityType: profiles[topic].type, description: profiles[topic].title,
+  }))
 }
 
-function buildGenericVerdict(query: string, entityType: EntityType): VerdictCardData {
-  const subject = query.trim() || '该对象'
-  const title = pickByEntity(
-    entityType,
-    `一位值得拆开来看的复杂人物：${subject}`,
-    `一场正在被反复解读的事件：${subject}`,
-    `一个被持续关注的产品/技术：${subject}`,
+/** 只匹配完整别名，避免把“女足世界杯”或“马斯克传记作者”指向错误的档案。 */
+export function findDemo(query: string, entityType?: EntityType) {
+  const term = normalize(query)
+  const topic = DEMO_TOPICS.find(name =>
+    [name, ...profiles[name].aliases].some(alias => normalize(alias) === term),
   )
-  const subtitle = pickByEntity(
-    entityType,
-    '其成就与争议同样显著，需要多维度交叉验证',
-    '其影响穿越当下，仍在塑造后续格局',
-    '其技术路径与商业逻辑值得深挖',
-  )
-  const tags = pickByEntity<string[]>(
-    entityType,
-    ['复杂人物', '争议焦点', '高曝光度', '多重身份'],
-    ['关键事件', '深远影响', '多方博弈', '仍在演进'],
-    ['关注焦点', '技术/产品', '市场敏感', '快速迭代'],
-  )
-  return { title, subtitle, tags }
-}
-
-function buildGenericTimeline(query: string, entityType: EntityType): TimelineCardData {
-  const subject = query.trim() || '其'
-  const events = pickByEntity(
-    entityType,
-    [
-      { year: '早期', title: `${subject}的起步阶段`, description: '在资源有限的条件下完成原始积累，确立核心方向。' },
-      { year: '转折', title: '关键抉择与破局', description: '做出一次高风险决策，押注日后被验证的关键路径。' },
-      { year: '巅峰', title: '迎来高光时刻', description: '获得行业级认可，影响力快速外溢到大众视野。' },
-      { year: '当下', title: '进入新阶段', description: '面对新挑战与转型压力，叙事仍在续写。' },
-    ],
-    [
-      { year: '酝酿期', title: `${subject}的伏笔`, description: '结构性矛盾长期积累，被多数人低估。' },
-      { year: '爆发点', title: '导火索被点燃', description: '一次外部冲击引爆全局，迅速演化为危机/热潮。' },
-      { year: '蔓延期', title: '影响扩散', description: '跨市场、跨区域传导，监管与市场紧急应对。' },
-      { year: '余波', title: '格局重塑', description: '事后规则重写，行业生态被永久改变。' },
-    ],
-    [
-      { year: '诞生', title: `${subject}的问世`, description: '以差异化定位切入市场，初步验证需求。' },
-      { year: '迭代', title: '关键版本突破', description: '一次重要更新解决核心痛点，用户量级跃升。' },
-      { year: '扩张', title: '生态与规模双爆发', description: '形成网络效应，开始定义品类标准。' },
-      { year: '当下', title: '进入竞争深水区', description: '面对模仿者与监管，寻找第二曲线。' },
-    ],
-  )
-  return { events }
-}
-
-function buildGenericAchievements(query: string, entityType: EntityType): AchievementsCardData {
-  const subject = query.trim() || '该对象'
-  const items = pickByEntity(
-    entityType,
-    [
-      { metric: 'TOP 1%', label: '所在赛道头部位置', context: `${subject}长期处于行业第一梯队` },
-      { metric: '20年+', label: '行业活跃年限', context: '穿越多个周期仍保持影响力' },
-      { metric: '多次', label: '关键转型成功', context: '在不同赛道完成跨界跃迁' },
-      { metric: '百万级', label: '直接受影响人群', context: '其决策波及产业链上下游' },
-    ],
-    [
-      { metric: '全球级', label: '影响范围', context: `${subject}影响跨越多个市场` },
-      { metric: '数年', label: '持续周期', context: '影响持续多个季度甚至更久' },
-      { metric: '万亿级', label: '牵涉资金规模', context: '引发资产价格剧烈重定价' },
-      { metric: '多项', label: '规则被改写', context: '事后监管与行业规则发生根本调整' },
-    ],
-    [
-      { metric: '千万级', label: '用户/出货量级', context: `${subject}触达用户规模可观` },
-      { metric: '市占领先', label: '细分市场地位', context: '在核心品类占据头部份额' },
-      { metric: '多轮', label: '融资/迭代次数', context: '获得资本与市场持续加注' },
-      { metric: '高复购', label: '用户黏性指标', context: '形成稳定的使用习惯与口碑' },
-    ],
-  )
-  return { items }
-}
-
-function buildGenericDarkside(query: string, entityType: EntityType): DarksideCardData {
-  const subject = query.trim() || '该对象'
-  const controversies = pickByEntity(
-    entityType,
-    [
-      { title: '高曝光下的言行争议', detail: `${subject}的公开表态多次引发舆论反噬，被指消费公众情绪。`, severity: 'medium' as const },
-      { title: '利益关联的灰色地带', detail: '与多方资本/权力存在复杂关联，独立性屡被质疑。', severity: 'high' as const },
-      { title: '过度透支个人信用', detail: '长期以个人 IP 兑现承诺，兑现率被打上问号。', severity: 'low' as const },
-    ],
-    [
-      { title: '信息不对称下的误判', detail: `${subject}在爆发初期被广泛误读，错过最佳应对窗口。`, severity: 'high' as const },
-      { title: '代价由弱势方承担', detail: '危机成本最终转嫁给普通参与者，救济机制缺位。', severity: 'high' as const },
-      { title: '事后追责流于形式', detail: '主要责任方鲜被实质惩罚，埋下重复风险。', severity: 'medium' as const },
-    ],
-    [
-      { title: '宣传与兑现存在落差', detail: `${subject}的营销承诺高于实际体验，引发用户维权。`, severity: 'medium' as const },
-      { title: '数据与隐私边界模糊', detail: '在数据采集与使用上屡被监管点名。', severity: 'high' as const },
-      { title: '商业模式可持续性存疑', detail: '靠补贴或叙事驱动增长，盈利模型尚未跑通。', severity: 'medium' as const },
-    ],
-  )
-  return { controversies }
-}
-
-function buildGenericGameplay(query: string, entityType: EntityType): GameplayCardData {
-  const subject = query.trim() || '该对象'
-  const stakeholders = pickByEntity(
-    entityType,
-    [
-      { name: '核心当事人', position: '主角', interest: `${subject}本人掌握叙事与决策主导权` },
-      { name: '资本与机构', position: '燃料', interest: '提供资源并期望回报，关键时刻施压' },
-      { name: '监管与公众', position: '裁判', interest: '在创新与秩序之间反复博弈' },
-    ],
-    [
-      { name: '核心利益方', position: '主导', interest: `${subject}中掌握关键资源与规则制定权` },
-      { name: '被动参与者', position: '承受者', interest: '承担风险却少有话语权' },
-      { name: '监管与救市方', position: '裁判', interest: '在稳定与创新间平衡，常事后补救' },
-    ],
-    [
-      { name: '产品/技术方', position: '操盘', interest: `${subject}背后定义品类与体验标准` },
-      { name: '用户与客户', position: '买方', interest: '用脚投票，追求性价比与体验' },
-      { name: '竞争对手', position: '对手', interest: '争夺份额与生态主导权' },
-    ],
-  )
-  const dynamics = pickByEntity(
-    entityType,
-    `${subject}的底层逻辑是"个人 IP + 资源杠杆"：用个人信用撬动资源，再用资源兑现承诺，循环放大影响力。`,
-    `${subject}的底层逻辑是"风险传导与利益分配"：上行期收益私有化，下行期成本社会化，规则总在事后才补上。`,
-    `${subject}的底层逻辑是"用先发优势建生态护城河"：靠体验锁住用户，再通过数据和生态变现锁定长期价值。`,
-  )
-  return { stakeholders, dynamics }
-}
-
-function buildGenericTrends(query: string, entityType: EntityType): TrendCardData {
-  const subject = query.trim() || '该对象'
-  const trends = pickByEntity<TrendCardData['trends']>(
-    entityType,
-    [
-      { label: `${subject} 影响力指数`, points: [{ x: '早期', y: 20 }, { x: '成长期', y: 45 }, { x: '巅峰', y: 85 }, { x: '当下', y: 70 }] },
-    ],
-    [
-      { label: `${subject} 关注度指数`, points: [{ x: '酝酿期', y: 15 }, { x: '爆发', y: 90 }, { x: '蔓延', y: 75 }, { x: '余波', y: 40 }] },
-    ],
-    [
-      { label: `${subject} 市场渗透率(%)`, points: [{ x: '诞生', y: 2 }, { x: '迭代', y: 12 }, { x: '扩张', y: 38 }, { x: '当下', y: 55 }] },
-    ],
-  )
-  return { trends, xLabel: '阶段', yLabel: '数值' }
-}
-
-function buildGenericProfile(query: string, entityType: EntityType): EntityProfile {
-  return {
-    verdict: buildGenericVerdict(query, entityType),
-    timeline: buildGenericTimeline(query, entityType),
-    achievements: buildGenericAchievements(query, entityType),
-    darkside: buildGenericDarkside(query, entityType),
-    gameplay: buildGenericGameplay(query, entityType),
-    trends: buildGenericTrends(query, entityType),
-  }
-}
-
-// ============== 主入口 ==============
-
-/** 补全趋势卡片的坐标轴说明（知识库条目可能未带，按数据格式推断） */
-function ensureTrendAxes(t: TrendCardData): TrendCardData {
-  if (!t || t.trends.length === 0) return t
-  const allPoints = t.trends.flatMap((s) => s.points)
-  let xLabel = t.xLabel && t.xLabel.trim() ? t.xLabel.trim() : ''
-  if (!xLabel) {
-    if (allPoints.every((p) => /^\d{4}$/.test(p.x))) xLabel = '年份'
-    else if (allPoints.every((p) => /^\d{4}-Q[1-4]$/.test(p.x))) xLabel = '季度'
-    else if (allPoints.every((p) => /^\d{4}-\d{2}$/.test(p.x))) xLabel = '月份'
-  }
-  let yLabel = t.yLabel && t.yLabel.trim() ? t.yLabel.trim() : ''
-  if (!yLabel) {
-    yLabel = t.trends.length === 1 ? t.trends[0].label : '数值'
-  }
-  return { trends: t.trends, xLabel, yLabel }
-}
-
-function resolveProfile(query: string, entityType: EntityType): EntityProfile {
-  const q = query.toLowerCase().trim()
-  // 精确匹配知识库（按 key 包含关系）
-  for (const key of Object.keys(KNOWLEDGE_BASE)) {
-    const entry = KNOWLEDGE_BASE[key]
-    if (entry.entityType === entityType && q.includes(key.toLowerCase())) {
-      const profile = entry.profile
-      // 知识库条目可能未带坐标轴说明，按数据补全（幂等）
-      profile.trends = ensureTrendAxes(profile.trends)
-      return profile
-    }
-  }
-  // 兜底：动态拼装
-  return buildGenericProfile(query, entityType)
-}
-
-/**
- * 生成情报卡片
- * @returns { cards: 5 张卡片的数组, sources: 数据源列表（mock 模式为空）, images: 图片 URL 列表（mock 不产生图片） }
- */
-export async function generateIntelCards(
-  query: string,
-  entityType: EntityType,
-): Promise<{ cards: IntelCard[]; sources: IntelSource[]; images: string[] }> {
-  // 模拟推理延迟（不在此处控制流式间隔，仅模拟生成耗时）
-  await new Promise((resolve) => setTimeout(resolve, 100))
-
-  const profile = resolveProfile(query, entityType)
-
+  if (!topic) return null
+  const p = profiles[topic]
+  if (entityType && entityType !== p.type) return null
+  const [label, xLabel, yLabel, points] = p.trend
   const cards: IntelCard[] = [
-    { cardType: 'verdict', payload: profile.verdict },
-    { cardType: 'timeline', payload: profile.timeline },
-    { cardType: 'achievements', payload: profile.achievements },
-    { cardType: 'trends', payload: profile.trends },
-    { cardType: 'darkside', payload: profile.darkside },
-    { cardType: 'gameplay', payload: profile.gameplay },
+    { cardType: 'verdict', payload: { title: p.title, subtitle: p.subtitle, tags: p.tags } },
+    { cardType: 'timeline', payload: { events: p.events.map(([year, title, description]) => ({ year, title, description })) } },
+    { cardType: 'achievements', payload: { items: p.metrics.map(([metric, label, context]) => ({ metric, label, context })) } },
+    { cardType: 'trends', payload: { xLabel, yLabel, trends: [{ label, points: points.map(([x, y]) => ({ x, y })) }] } },
+    { cardType: 'darkside', payload: { controversies: p.caveats.map(([title, detail]) => ({ title, detail, severity: 'low' })) } },
+    { cardType: 'gameplay', payload: {
+      stakeholders: p.participants.map(([name, position, interest]) => ({ name, position, interest })),
+      relations: p.relations.map(([from, to, relation]) => ({ from, to, relation })),
+      dynamics: p.dynamics,
+    } },
   ]
+  const sources: IntelSource[] = p.refs.map(([title, url]) => ({ title, url }))
+  return { topic, entityType: p.type, cards, sources, images: [], sourceStats: null }
+}
 
-  return { cards, sources: [], images: [] }
+export function demoComparison(queryA: string, queryB: string) {
+  const a = findDemo(queryA)
+  const b = findDemo(queryB)
+  if (!a || !b || a.topic === b.topic) return null
+  const pair = [a.topic, b.topic]
+  if (pair.includes('马斯克') && pair.includes('乔布斯')) {
+    return '**共同点**  两人都把工程、产品设计和商业化放在一起推进。\n**关键差异**  马斯克在电动汽车与航天领域面对产能和复用成本的约束。乔布斯在消费电子领域借助软硬件整合与内容授权扩大用户群。\n**读数提示**  汽车年度交付量和歌曲累计销量口径不同，不能按数值大小评价个人贡献。'
+  }
+  return pair.map(topic => `**${topic}**  ${profiles[topic].subtitle}`).join('\n') +
+    '\n**读数提示**  两组数据的时间范围和单位不同，可分别从时间线追踪其关键变化。'
 }

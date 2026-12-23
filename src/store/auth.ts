@@ -28,47 +28,61 @@ interface AuthStore {
 
 const TOKEN_KEY = 'omnivision_token'
 
+let pending: Promise<void> | undefined
+let revision = 0
+
+function persist(token: string | null) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token)
+    else localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // Storage may be disabled. The current tab can still use an in-memory session.
+  }
+}
+
 export const useAuthStore = create<AuthStore>((set, get) => ({
   user: null,
   token: null,
   loading: true,
 
   setAuth: (user, token) => {
-    localStorage.setItem(TOKEN_KEY, token)
+    revision++
+    persist(token)
     set({ user, token, loading: false })
   },
 
   logout: () => {
-    localStorage.removeItem(TOKEN_KEY)
+    revision++
+    persist(null)
     set({ user: null, token: null, loading: false })
   },
 
-  restoreSession: async () => {
-    const token = localStorage.getItem(TOKEN_KEY)
-    if (!token) {
-      set({ loading: false })
-      return
-    }
-
-    try {
-      const res = await fetch('/api/auth/me', {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      if (!res.ok) {
-        localStorage.removeItem(TOKEN_KEY)
-        set({ user: null, token: null, loading: false })
-        return
+  restoreSession: () => {
+    if (pending) return pending
+    const current = revision
+    pending = (async () => {
+      try {
+        const token = localStorage.getItem(TOKEN_KEY)
+        if (!token) return
+        const res = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(10000),
+        })
+        if (current !== revision) return
+        if (res.status === 401) {
+          get().logout()
+          return
+        }
+        if (!res.ok) return
+        const data = await res.json()
+        if (current === revision && data.success && data.user) set({ user: data.user, token })
+      } catch {
+        // A temporary outage or a storage error cannot invalidate a session.
+      } finally {
+        if (current === revision) set({ loading: false })
       }
-      const data = await res.json()
-      if (data.success && data.user) {
-        set({ user: data.user, token, loading: false })
-      } else {
-        localStorage.removeItem(TOKEN_KEY)
-        set({ user: null, token: null, loading: false })
-      }
-    } catch {
-      set({ loading: false })
-    }
+    })().finally(() => { pending = undefined })
+    return pending
   },
 }))
 
@@ -85,7 +99,7 @@ export async function authFetch(input: string, init?: RequestInit): Promise<Resp
   const res = await fetch(input, { ...init, headers })
 
   // 401 → 清除登录态
-  if (res.status === 401) {
+  if (res.status === 401 && token && token === useAuthStore.getState().token) {
     useAuthStore.getState().logout()
   }
 

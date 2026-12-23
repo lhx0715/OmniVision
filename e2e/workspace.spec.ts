@@ -1,0 +1,120 @@
+import { expect, test } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+
+test('本机笔记刷新可读，编辑后导出 JSON，删除后从备份恢复正文和来源', async ({page}) => {
+  const button = (name:string) => page.getByRole('button',{name,exact:true})
+  const dialog = page.getByRole('dialog')
+  const title = '数字音乐研究手记'
+  const note = page.getByRole('button',{name:new RegExp(title)})
+  const original = '先核对数据口径。'
+  const revised = '修订记录。区分发布首周销量和累计销量。'
+  const source = {title:'参考资料',url:'https://example.org/music'}
+
+  await page.goto('/studio')
+  await button('新建笔记').click()
+  await dialog.getByLabel('标题',{exact:true}).fill(title)
+  await dialog.getByLabel('正文').fill(original)
+  await dialog.getByLabel('专题').fill('媒体研究')
+  await dialog.getByLabel('图谱实体').fill('苹果，iTunes')
+  await button('保存笔记').click()
+  await expect(note).toContainText(original)
+  await page.reload()
+  await note.click()
+  await expect(dialog).toContainText(original)
+  await button('编辑').click()
+  await dialog.getByLabel('正文').fill(revised)
+  await button('添加来源').click()
+  await dialog.getByLabel('来源标题').fill(source.title)
+  await dialog.getByLabel('来源网址').fill(source.url)
+  await button('保存修改').click()
+  await expect(note).toContainText(revised)
+
+  await button('数据与备份').click()
+  const pending = page.waitForEvent('download')
+  await button('导出备份').click()
+  const file = await pending
+  const name = file.suggestedFilename()
+  expect(name).toMatch(/\.json$/)
+  const buffer = await readFile(await file.path())
+  const backup = JSON.parse(buffer.toString('utf8'))
+  expect(backup.format).toBe('omnivision-personal')
+  expect(backup.docs).toHaveLength(1)
+  expect(backup.docs[0]).toMatchObject({
+    title, kind:'note', text:revised, folder:'媒体研究', entities:['苹果','iTunes'], sources:[source],
+  })
+  await button('关闭窗口').click()
+  await note.click()
+  page.once('dialog', d => d.accept())
+  await button('删除资料').click()
+  await expect(page.getByRole('heading',{name:'从第一份资料开始'})).toBeVisible()
+  await button('数据与备份').click()
+  await dialog.getByLabel('选择备份文件').setInputFiles({name, mimeType:'application/json', buffer})
+  await expect(dialog).toContainText('备份含 1 份资料')
+  await button('确认合并').click()
+  await expect(note).toContainText(revised)
+  await page.reload()
+  await note.click()
+  await expect(dialog).toContainText(revised)
+  await expect(dialog.getByRole('link',{name:source.title})).toHaveAttribute('href',source.url)
+  await expect(dialog.getByRole('button',{name:'iTunes'})).toBeVisible()
+})
+
+test('本机订阅识别摘要更新，已读和暂停可持久保存，取消订阅后仍保留已存周报', async ({page}) => {
+  const button = (name:string) => page.getByRole('button',{name,exact:true})
+  const topic = '海洋观察'
+  const requests: string[] = []
+  const source = {title:'海洋观测站', url:'https://example.org/sea'}
+  const changed = '观测站发布第二份观测记录。'
+  await page.route('**/api/search/references?*', async route => {
+    requests.push(new URL(route.request().url()).searchParams.get('q') ?? '')
+    await route.fulfill({json:{success:true,sources:[
+      {...source,snippet:requests.length === 1 ? '观测站首期记录。' : changed},
+    ]}})
+  })
+  await page.goto('/studio/pulse')
+  await page.getByLabel('订阅主题').fill(topic)
+  await page.getByLabel('更新周期').selectOption('6')
+  await button('订阅并查询').click()
+  const article = page.getByRole('article')
+  await expect(article).toContainText('未读 · 发现资料')
+  await expect(article).toContainText('观测站首期记录。')
+  await expect(article.getByRole('link',{name:source.title})).toHaveAttribute('href',source.url)
+  await button('立即更新').click()
+  await expect(article).toContainText('未读 · 摘要更新')
+  await expect(article).toContainText(changed)
+  await expect(article).toHaveCount(1)
+  await article.getByText(/查看上一次内容/).click()
+  await expect(article.getByText('观测站首期记录。',{exact:false}).last()).toBeVisible()
+  await button('全部已读').click()
+  await expect(button('全部已读')).toBeDisabled()
+  await page.getByLabel('只看未读').check()
+  await expect(article).toHaveCount(0)
+  await button('暂停').click()
+  await expect(button('恢复')).toBeEnabled()
+  await page.reload()
+  await button(topic).click()
+  await expect(page.getByText(/本机 · 每 6 小时 · 已暂停/)).toBeVisible()
+  await expect(button('全部已读')).toBeDisabled()
+  await expect(article).toContainText(changed)
+  await button('知识周报').click()
+  await expect(page.getByRole('link',{name:/海洋观测站/})).toContainText(changed)
+  const download = page.waitForEvent('download')
+  await button('导出周报').click()
+  const report = await download
+  expect(report.suggestedFilename()).toMatch(/\.md$/)
+  const markdown = await readFile(await report.path(),'utf8')
+  for (const text of [topic,changed,'摘要更新',source.url]) expect(markdown).toContain(text)
+  await button('保存周报').click()
+  await expect(page.getByRole('dialog')).toContainText(changed)
+  await button('关闭窗口').click()
+  await button('主题动态').click()
+  page.once('dialog', d => d.accept())
+  await button('取消订阅').click()
+  await expect(page.getByRole('heading',{name:'为你的研究设置一个长期主题'})).toBeVisible()
+  await page.reload()
+  await expect(button('全部主题 0')).toBeVisible()
+  expect(requests).toEqual([topic,topic])
+  await page.getByRole('link',{name:'知识库',exact:true}).click()
+  await page.getByRole('button',{name:/报告.*知识周报/}).click()
+  await expect(page.getByRole('dialog')).toContainText(changed)
+})

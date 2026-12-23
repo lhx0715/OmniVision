@@ -16,16 +16,17 @@ export interface KnowledgeItem {
   cardType: CardType;
   cardPayload: CardData;
   savedAt: string;
+  sources?: {title: string; url: string; snippet?: string}[];
 }
 
 /** 卡片类型元数据 — 标签、配色、编号字母 */
 export const CARD_META: Record<CardType, { label: string; color: string; icon: string }> = {
-  verdict: { label: '定性评估', color: 'emerald', icon: 'V' },
-  timeline: { label: '时间线', color: 'cyan', icon: 'T' },
-  achievements: { label: '核心战绩', color: 'amber', icon: 'A' },
-  trends: { label: '趋势数据', color: 'sky', icon: 'D' },
-  darkside: { label: '暗面档案', color: 'rose', icon: 'X' },
-  gameplay: { label: '关系网络', color: 'violet', icon: 'N' },
+  verdict: { label: '全景概览', color: 'emerald', icon: 'V' },
+  timeline: { label: '关键时间线', color: 'cyan', icon: 'T' },
+  achievements: { label: '关键数据', color: 'amber', icon: 'A' },
+  trends: { label: '趋势分析', color: 'sky', icon: 'D' },
+  darkside: { label: '争议与局限', color: 'rose', icon: 'X' },
+  gameplay: { label: '利益相关方', color: 'violet', icon: 'N' },
 };
 
 /** 实体类型中文标签 */

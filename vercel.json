@@ -6,6 +6,9 @@
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
+  "crons": [
+    { "path": "/api/watch/scheduled", "schedule": "15 1 * * *" }
+  ],
   "functions": {
     "api/index.ts": {
       "maxDuration": 60

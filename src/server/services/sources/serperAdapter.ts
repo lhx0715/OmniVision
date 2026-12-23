@@ -1,16 +1,4 @@
-/**
- * Serper.dev 适配器（Google SERP + Images，免费额度最高）
- *
- * 并行调用两个端点：
- *  - /search：文本搜索结果（标题+链接+摘要+知识图谱）
- *  - /images：Google Images 图片结果（供影像档案 Gallery）
- *
- * 共享 SERPER_API_KEY 与 2500 次/月配额；单次搜索消耗 2 次配额（文本+图片），
- * 即约 1250 次搜索/月。两端点独立容错：图片失败不影响文本召回，反之亦然。
- *
- * 注册：https://serper.dev（注册即送 2500 次免费额度，无需信用卡）
- * 配置：SERPER_API_KEY
- */
+/** Serper 文本检索。仅在概览维度并行请求图片，图片失败不会阻塞文本。 */
 import type { SourceAdapter, AdapterSearchResult, RawDoc, SearchOpts } from './types.js'
 import { fetchWithTimeout, isAbortError } from '../httpUtils.js'
 import { markRateLimited, parseRetryAfter, recordSuccess } from '../quotaGuard.js'
@@ -65,6 +53,7 @@ async function callSerper(
   body: Record<string, unknown>,
   apiKey: string,
   label: string,
+  signal?: AbortSignal,
 ): Promise<EndpointResult> {
   let res: Response
   try {
@@ -72,6 +61,7 @@ async function callSerper(
       url,
       {
         method: 'POST',
+        signal,
         headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       },
@@ -175,17 +165,19 @@ export const serperAdapter: SourceAdapter = {
 
     // 并行：文本搜索 + 图片搜索（独立容错，互不阻塞）
     const [textRes, imagesRes] = await Promise.all([
-      callSerper(SERPER_SEARCH_URL, searchBody, apiKey, '搜索'),
-      callSerper(SERPER_IMAGES_URL, imagesBody, apiKey, '图片'),
+      callSerper(SERPER_SEARCH_URL, searchBody, apiKey, '搜索', opts.signal),
+      opts.dimension === 'verdict' && !opts.includeDomains?.length
+        ? callSerper(SERPER_IMAGES_URL, imagesBody, apiKey, '图片', opts.signal)
+        : null,
     ])
 
     const docs = textRes.ok && textRes.data ? parseSearchDocs(textRes.data, maxResults) : []
     const images =
-      imagesRes.ok && imagesRes.data ? parseImages(imagesRes.data, DEFAULT_IMAGE_MAX) : []
+      imagesRes?.ok && imagesRes.data ? parseImages(imagesRes.data, DEFAULT_IMAGE_MAX) : []
 
     // 任一端点成功即视为该源可用（重置熔断计数）
     // 429 场景两端点都会失败并由 callSerper 触发熔断，此处不会误重置
-    if (textRes.ok || imagesRes.ok) {
+    if (textRes.ok || imagesRes?.ok) {
       recordSuccess('serper')
     }
 

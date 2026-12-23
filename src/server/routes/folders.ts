@@ -1,250 +1,127 @@
-import { Router, type Request, type Response } from 'express'
+import { Router } from 'express'
+import { z } from 'zod'
 import { prisma, uuid } from '../db.js'
-import { extractUserId } from '../services/authService.js'
+import { authenticated } from '../services/authService.js'
 import { generateFolderGraph, getFolderGraph } from '../services/folderGraphGenerator.js'
 
 const router = Router()
 
-function requireAuth(req: Request, res: Response, next: () => void): void {
-  const userId = extractUserId(req.headers.authorization)
-  if (!userId) {
-    res.status(401).json({ success: false, error: '请先登录' })
-    return
-  }
-  ;(req as any).userId = userId
-  next()
-}
-
-router.use(requireAuth)
-
-/**
- * 列出当前用户所有文件夹（含每个文件夹的卡片数、是否已生成图谱）
- *
- * 注意：必须 try/catch —— Express 4 不会自动捕获 async 路由的 rejection，
- * 否则 Supabase 空闲连接被回收时 prisma.findMany 抛错会冒泡为 unhandledRejection，
- * 且响应永远不发出，前端 Library 的 loadFolders 会一直挂起，
- * 表现为"新建的文件夹无法同步到知识库文件夹分类"。
- */
-router.get('/', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  try {
-    const folders = await prisma.knowledgeFolder.findMany({
-      where: { userId },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        _count: { select: { items: true } },
-        graph: {
-          select: {
-            id: true,
-            nodeCount: true,
-            edgeCount: true,
-            version: true,
-            generatedAt: true,
-          },
-        },
-      },
-    })
-
-    res.json({
-      success: true,
-      folders: folders.map((f) => ({
-        id: f.id,
-        name: f.name,
-        description: f.description,
-        color: f.color,
-        sortOrder: f.sortOrder,
-        createdAt: f.createdAt.toISOString(),
-        updatedAt: f.updatedAt.toISOString(),
-        itemCount: f._count.items,
-        graph: f.graph
-          ? {
-              id: f.graph.id,
-              nodeCount: f.graph.nodeCount,
-              edgeCount: f.graph.edgeCount,
-              version: f.graph.version,
-              generatedAt: f.graph.generatedAt.toISOString(),
-            }
-          : null,
-      })),
-    })
-  } catch (err) {
-    console.error('[folders] 列表查询失败:', (err as Error).message)
-    res.status(500).json({ success: false, error: '文件夹列表暂时不可用，请稍后重试' })
-  }
+const folderSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().max(2000).nullish(),
+  color: z.string().trim().max(64).nullish(),
 })
 
-/**
- * 新建文件夹（同名冲突返回 409）
- */
-router.post('/', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  const { name, description, color } = req.body ?? {}
+router.get('/', authenticated(async (_req, res, userId) => {
+  const folders = await prisma.knowledgeFolder.findMany({
+    where: { userId },
+    orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+    include: {
+      _count: { select: { items: { where: { userId } } } },
+      graph: {
+        select: { id: true, nodeCount: true, edgeCount: true, version: true, generatedAt: true },
+      },
+    },
+  })
+  res.json({
+    success: true,
+    folders: folders.map(({ id, name, description, color, sortOrder, createdAt, updatedAt, _count, graph }) => ({
+      id, name, description, color, sortOrder, createdAt, updatedAt, itemCount: _count.items, graph,
+    })),
+  })
+}))
 
-  if (!name || !String(name).trim()) {
-    res.status(400).json({ success: false, error: '文件夹名称不能为空' })
+router.post('/', authenticated(async (req, res, userId) => {
+  const parsed = folderSchema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ success: false, error: '请填写有效的文件夹信息，名称为 1 至 100 个字符' })
     return
   }
+  const { name, description, color } = parsed.data
 
   try {
     const folder = await prisma.knowledgeFolder.create({
-      data: {
-        id: uuid(),
-        userId,
-        name: String(name).trim(),
-        description: description?.trim() || null,
-        color: color || null,
-      },
+      data: { id: uuid(), userId, name, description: description || null, color: color || null },
+      select: { id: true, name: true, description: true, color: true, sortOrder: true, createdAt: true, updatedAt: true },
     })
-    res.json({
-      success: true,
-      folder: {
-        id: folder.id,
-        name: folder.name,
-        description: folder.description,
-        color: folder.color,
-        sortOrder: folder.sortOrder,
-        createdAt: folder.createdAt.toISOString(),
-        updatedAt: folder.updatedAt.toISOString(),
-        itemCount: 0,
-        graph: null,
-      },
-    })
-  } catch (err: any) {
-    if (err?.code === 'P2002') {
-      res.status(409).json({ success: false, error: '同名文件夹已存在' })
-      return
-    }
-    console.error('[folders] 新建失败:', err.message)
-    res.status(500).json({ success: false, error: '文件夹创建失败，请稍后重试' })
+    res.json({ success: true, folder: { ...folder, itemCount: 0, graph: null } })
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'P2002') throw error
+    res.status(409).json({ success: false, error: '同名文件夹已存在' })
   }
-})
+}))
 
-/**
- * 改名 / 改描述 / 改颜色
- */
-router.patch('/:id', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
+router.patch('/:id', authenticated(async (req, res, userId) => {
   const { id } = req.params
-  const { name, description, color } = req.body ?? {}
-
-  const data: Record<string, unknown> = { updatedAt: new Date() }
-  if (name !== undefined) data.name = String(name).trim()
-  if (description !== undefined) data.description = description?.trim() || null
-  if (color !== undefined) data.color = color || null
+  const parsed = folderSchema.partial().safeParse(req.body)
+  if (!parsed.success || !Object.keys(parsed.data).length) {
+    res.status(400).json({ success: false, error: '请填写有效的文件夹信息' })
+    return
+  }
+  const data = parsed.data
+  if (data.description === '') data.description = null
+  if (data.color === '') data.color = null
 
   try {
-    const result = await prisma.knowledgeFolder.updateMany({ where: { id, userId }, data })
+    const result = await prisma.knowledgeFolder.updateMany({ where: { id, userId }, data: { ...data, updatedAt: new Date() } })
     if (result.count === 0) {
       res.status(404).json({ success: false, error: '文件夹不存在或无权操作' })
       return
     }
     res.json({ success: true })
-  } catch (err: any) {
-    if (err?.code === 'P2002') {
-      res.status(409).json({ success: false, error: '同名文件夹已存在' })
-      return
-    }
-    console.error('[folders] 更新失败:', err.message)
-    res.status(500).json({ success: false, error: '文件夹更新失败，请稍后重试' })
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'P2002') throw error
+    res.status(409).json({ success: false, error: '同名文件夹已存在' })
   }
-})
+}))
 
-/**
- * 删除文件夹（卡片 folderId 置 null，图谱级联删除）
- */
-router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
+// 卡片保留为未分类，图谱快照由数据库级联删除。
+router.delete('/:id', authenticated(async (req, res, userId) => {
   const { id } = req.params
-
-  try {
-    const result = await prisma.knowledgeFolder.deleteMany({ where: { id, userId } })
-    if (result.count === 0) {
-      res.status(404).json({ success: false, error: '文件夹不存在或无权操作' })
-      return
-    }
-    res.json({ success: true })
-  } catch (err) {
-    console.error('[folders] 删除失败:', (err as Error).message)
-    res.status(500).json({ success: false, error: '文件夹删除失败，请稍后重试' })
+  const result = await prisma.knowledgeFolder.deleteMany({ where: { id, userId } })
+  if (!result.count) {
+    res.status(404).json({ success: false, error: '文件夹不存在或无权操作' })
+    return
   }
-})
+  res.json({ success: true })
+}))
 
-/**
- * 列出文件夹内卡片
- */
-router.get('/:id/items', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
+router.get('/:id/items', authenticated(async (req, res, userId) => {
   const { id } = req.params
-
-  try {
-    // 校验文件夹归属
-    const folder = await prisma.knowledgeFolder.findUnique({ where: { id } })
-    if (!folder || folder.userId !== userId) {
-      res.status(404).json({ success: false, error: '文件夹不存在或无权操作' })
-      return
-    }
-
-    const items = await prisma.knowledgeItem.findMany({
-      where: { userId, folderId: id },
-      orderBy: { savedAt: 'desc' },
-    })
-
-    res.json({
-      success: true,
-      items: items.map((item) => ({
-        id: item.id,
-        sourceQuery: item.sourceQuery,
-        entityName: item.entityName,
-        entityType: item.entityType,
-        cardType: item.cardType,
-        cardPayload: JSON.parse(item.cardPayload),
-        savedAt: item.savedAt.toISOString(),
-      })),
-    })
-  } catch (err) {
-    console.error('[folders] 卡片列表查询失败:', (err as Error).message)
-    res.status(500).json({ success: false, error: '文件夹卡片暂时不可用，请稍后重试' })
+  const folder = await prisma.knowledgeFolder.findUnique({ where: { id, userId }, select: { id: true } })
+  if (!folder) {
+    res.status(404).json({ success: false, error: '文件夹不存在或无权操作' })
+    return
   }
-})
+  const items = await prisma.knowledgeItem.findMany({
+    where: { userId, folderId: id },
+    orderBy: { savedAt: 'desc' },
+    select: { id: true, sourceQuery: true, entityName: true, entityType: true, cardType: true, cardPayload: true, sourcesJson: true, savedAt: true },
+  })
+  res.json({ success: true, items: items.map(({ sourcesJson, ...item }) => ({ ...item, sources: JSON.parse(sourcesJson), cardPayload: JSON.parse(item.cardPayload) })) })
+}))
 
-/**
- * 生成知识图谱（覆盖式，version 递增）
- */
-router.post('/:id/generate-graph', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  const { id } = req.params
-
+router.post('/:id/generate-graph', authenticated(async (req, res, userId) => {
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  res.once('close', cancel)
   try {
-    const graph = await generateFolderGraph(userId, id)
+    const graph = await generateFolderGraph(userId, req.params.id, controller.signal)
     if (!graph) {
       res.status(404).json({ success: false, error: '文件夹不存在或无权操作' })
       return
     }
     res.json({ success: true, graph })
-  } catch (err) {
-    console.error('[folders] 生成图谱失败:', err)
-    res.status(500).json({ success: false, error: (err as Error).message })
+  } catch (error) {
+    if (!controller.signal.aborted) throw error
+  } finally {
+    res.off('close', cancel)
   }
-})
+}))
 
-/**
- * 拉取文件夹图谱快照
- */
-router.get('/:id/graph', async (req: Request, res: Response): Promise<void> => {
-  const userId = (req as any).userId as string
-  const { id } = req.params
-
-  try {
-    const graph = await getFolderGraph(userId, id)
-    if (!graph) {
-      res.json({ success: true, graph: null })
-      return
-    }
-    res.json({ success: true, graph })
-  } catch (err) {
-    console.error('[folders] 图谱快照查询失败:', (err as Error).message)
-    res.status(500).json({ success: false, error: '图谱快照暂时不可用，请稍后重试' })
-  }
-})
+router.get('/:id/graph', authenticated(async (req, res, userId) => {
+  const graph = await getFolderGraph(userId, req.params.id)
+  res.json({ success: true, graph })
+}))
 
 export default router

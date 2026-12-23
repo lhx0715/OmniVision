@@ -1,47 +1,36 @@
-import { PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { Pool } from 'pg';
-import dotenv from 'dotenv';
+import { PrismaClient } from '@prisma/client'
+import { PrismaPg } from '@prisma/adapter-pg'
+import dotenv from 'dotenv'
 
-dotenv.config();
+dotenv.config({ quiet: true })
 
-const connectionString = process.env.DATABASE_URL!;
+const connectionString = process.env.DATABASE_URL?.trim()
+const url = connectionString && URL.canParse(connectionString) ? new URL(connectionString) : null
+export const databaseConfigured = !!url?.hostname && ['postgresql:', 'postgres:'].includes(url.protocol)
 
-// 自建 pg.Pool 而非让适配器内部默认创建：
-// (1) 调优 keepAlive / idleTimeout 应对 Supabase 主动断连（远端 ~30s 空闲回收）
-// (2) 挂载 'error' 监听器：idle 连接被服务端终止时 pg-pool 会 emit 'error'，
-//     若无监听器会冒泡为 uncaughtException，导致整个 Node 进程崩溃，
-//     表现为浏览器侧 /api/auth/me 出现 ERR_ABORTED（后端已死，代理 ECONNREFUSED）。
-const pool = new Pool({
-  connectionString,
-  max: 5,
-  idleTimeoutMillis: 20000,             // 略小于 Supabase 空闲回收阈值
-  connectionTimeoutMillis: 10000,
-  keepAlive: true,
-  keepAliveInitialDelayMillis: 10000,
-});
-
-pool.on('error', (err) => {
-  // 仅记录日志，不抛出；池会自动回收失效连接并在下次查询时建新连接
-  console.error('[pg-pool] idle client error (suppressed, will recycle):', err.message);
-});
-
-const adapter = new PrismaPg(pool, {
-  onPoolError: (err) => {
-    console.error('[prisma-pg] pool error:', err.message);
-  },
-});
+function createClient() {
+  // 让适配器按需创建连接池，$disconnect 时也一并释放。
+  const adapter = new PrismaPg({
+    connectionString,
+    max: 5,
+    idleTimeoutMillis: 20_000,
+    connectionTimeoutMillis: 5_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+  }, {
+    onPoolError: () => console.warn('[db] 数据库空闲连接已断开，将按需重新连接'),
+  })
+  return new PrismaClient({ adapter })
+}
 
 declare global {
-  var prisma: PrismaClient | undefined;
+  var prisma: PrismaClient | undefined
 }
 
-export const prisma = globalThis.prisma || new PrismaClient({ adapter });
-
-if (process.env.NODE_ENV !== 'production') {
-  globalThis.prisma = prisma;
-}
+// 未配置时禁止 pg 使用本机默认凭据或 PG* 环境变量尝试连接。
+export const prisma = databaseConfigured ? globalThis.prisma ?? createClient() : null
+if (process.env.NODE_ENV !== 'production' && prisma) globalThis.prisma = prisma
 
 export function uuid(): string {
-  return crypto.randomUUID();
+  return crypto.randomUUID()
 }

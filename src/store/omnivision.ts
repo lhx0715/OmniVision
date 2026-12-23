@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { CacheStatus, ResultSnapshot } from '@/lib/resultCache';
 import type {
   CardType,
   CardData,
@@ -12,13 +13,6 @@ export type Phase = 'idle' | 'clarifying' | 'searching' | 'results' | 'blocked';
 export type EngineMode = 'live' | 'mock' | null;
 // D3 多视角切换
 export type ViewMode = 'all' | 'positive' | 'critical' | 'game';
-
-// 风控拦截 Toast
-export interface RiskToastState {
-  message: string;
-  layer: 'dict' | 'llm' | 'frontend';
-  timestamp: number;
-}
 
 // 统一拦截结果态元数据（P0：所有拦截入口收敛到 blocked phase）
 export interface BlockInfo {
@@ -97,6 +91,7 @@ export interface CardExpansion {
   cardType: CardType;
   content: string;
   loading: boolean;
+  complete?: boolean;
 }
 
 // 卡片追问记录（B4）
@@ -115,6 +110,8 @@ interface OmniVisionStore {
   entityType: EntityType | null;
   error: string | null;
   engineMode: EngineMode;
+  cacheStatus: CacheStatus;
+  generatedAt: number | null;
   // C4 数据源溯源
   sources: IntelSource[];
   // 影像档案 — Tavily 返回的图片 URL 列表（独立 SSE 事件推送）
@@ -148,8 +145,6 @@ interface OmniVisionStore {
   archiveOpen: boolean;
   // D3 多视角切换
   viewMode: ViewMode;
-  // 风控拦截 Toast
-  riskToast: RiskToastState | null;
   // 统一拦截结果态元数据
   blockInfo: BlockInfo | null;
 
@@ -163,9 +158,13 @@ interface OmniVisionStore {
   setClarifyOptions: (opts: ClarifyOption[]) => void;
   setStreamingCards: (types: CardType[]) => void;
   addCard: (type: CardType, data: CardData) => void;
-  setEntityType: (e: EntityType) => void;
+  setEntityType: (e: EntityType | null) => void;
   setError: (msg: string | null) => void;
   setEngineMode: (mode: EngineMode) => void;
+  setCacheStatus: (status: CacheStatus) => void;
+  restoreSnapshot: (snapshot: ResultSnapshot) => void;
+  beginSearch: (query: string, entityType: EntityType | null, compare?: [string, string]) => void;
+  cancelSearch: (error?: string) => void;
   setSources: (sources: IntelSource[]) => void;
   setImages: (images: string[]) => void;
   setSourceStats: (stats: SourceStats | null) => void;
@@ -173,7 +172,6 @@ interface OmniVisionStore {
   reset: () => void;
   setArchiveOpen: (open: boolean) => void;
   setViewMode: (mode: ViewMode) => void;
-  setRiskToast: (toast: RiskToastState | null) => void;
   setBlockInfo: (info: BlockInfo | null) => void;
   setAgentProgress: (progress: AgentProgress | null) => void;
   resetAgentTimeline: () => void;
@@ -207,15 +205,22 @@ interface OmniVisionStore {
   setAsk: (type: CardType, ask: Partial<AskRecord>) => void;
 }
 
-export const useOmniVisionStore = create<OmniVisionStore>((set) => ({
-  phase: 'idle',
-  query: '',
+function appendHistory(history: HistoryEntry[], query: string, entityType: EntityType | null) {
+  const last = history[history.length - 1];
+  if (last?.query === query && last.entityType === entityType) return history;
+  return [...history, { query, entityType, timestamp: Date.now() }].slice(-5);
+}
+
+// 切换主题、取消和恢复快照共用同一组初始值，避免残留的实体类型、来源或对比结果。
+const emptyResult = {
   clarifyOptions: [],
   cards: {},
   streamingCards: [],
   entityType: null,
   error: null,
   engineMode: null,
+  cacheStatus: 'fresh' as const,
+  generatedAt: null,
   sources: [],
   images: [],
   sourceStats: null,
@@ -230,18 +235,23 @@ export const useOmniVisionStore = create<OmniVisionStore>((set) => ({
   compareSummary: '',
   compareSummaryLoading: false,
 
-  history: [],
   focusedCardIndex: null,
   expandedCard: null,
   expansions: {},
   focusedTimelineIndex: null,
   asks: {},
-  archiveOpen: false,
-  viewMode: 'all',
-  riskToast: null,
+  viewMode: 'all' as const,
   blockInfo: null,
   agentProgress: null,
   agentTimeline: [],
+};
+
+export const useOmniVisionStore = create<OmniVisionStore>((set, _get, api) => ({
+  ...emptyResult,
+  phase: 'idle',
+  query: '',
+  history: [],
+  archiveOpen: false,
 
   setQuery: (q) => set({ query: q }),
   setPhase: (p) => set({ phase: p }),
@@ -255,72 +265,43 @@ export const useOmniVisionStore = create<OmniVisionStore>((set) => ({
   setEntityType: (e) => set({ entityType: e }),
   setError: (msg) => set({ error: msg }),
   setEngineMode: (mode) => set({ engineMode: mode }),
+  setCacheStatus: (cacheStatus) => set({ cacheStatus }),
   setSources: (sources) => set({ sources }),
   setImages: (images) => set({ images }),
   setSourceStats: (stats) => set({ sourceStats: stats }),
-  clearCards: () =>
+  clearCards: () => set(emptyResult),
+  reset: () => set(api.getInitialState()),
+  beginSearch: (query, entityType, compare) =>
     set({
-      cards: {},
-      streamingCards: [],
-      expansions: {},
-      expandedCard: null,
-      asks: {},
-      focusedTimelineIndex: null,
-      sources: [],
-      images: [],
-      sourceStats: null,
-      compareMode: false,
-      compareQueryA: '',
-      compareQueryB: '',
-      cardsB: {},
-      streamingCardsB: [],
-      entityTypeB: null,
-      sourcesB: [],
-      compareSummary: '',
-      compareSummaryLoading: false,
-      agentProgress: null,
-      agentTimeline: [],
-      blockInfo: null,
+      ...emptyResult,
+      query,
+      entityType,
+      phase: 'searching',
+      streamingCards: [...ALL_CARD_TYPES],
+      compareMode: Boolean(compare),
+      compareQueryA: compare?.[0] ?? '',
+      compareQueryB: compare?.[1] ?? '',
+      streamingCardsB: compare ? [...ALL_CARD_TYPES] : [],
     }),
-  reset: () =>
-    set({
-      phase: 'idle',
-      query: '',
-      clarifyOptions: [],
-      cards: {},
-      streamingCards: [],
-      entityType: null,
-      error: null,
-      engineMode: null,
-      sources: [],
-      images: [],
-      sourceStats: null,
-      compareMode: false,
-      compareQueryA: '',
-      compareQueryB: '',
-      cardsB: {},
-      streamingCardsB: [],
-      entityTypeB: null,
-      sourcesB: [],
-      compareSummary: '',
-      compareSummaryLoading: false,
-      history: [],
-      focusedCardIndex: null,
-      expandedCard: null,
-      expansions: {},
-      focusedTimelineIndex: null,
-      asks: {},
-      archiveOpen: false,
-      viewMode: 'all',
-      riskToast: null,
-      agentProgress: null,
-      agentTimeline: [],
-      blockInfo: null,
-    }),
+  cancelSearch: (error) => set({ ...emptyResult, phase: 'idle', error: error ?? null }),
+  restoreSnapshot: (snapshot) =>
+    set((state) => ({
+      ...emptyResult,
+      query: snapshot.query,
+      entityType: snapshot.entityType,
+      engineMode: snapshot.engineMode,
+      cacheStatus: snapshot.cacheStatus === 'stale' ? 'stale' : 'snapshot',
+      generatedAt: snapshot.generatedAt ?? null,
+      cards: snapshot.cards,
+      images: snapshot.images,
+      sources: snapshot.sources,
+      sourceStats: snapshot.sourceStats,
+      phase: 'results',
+      history: appendHistory(state.history, snapshot.query, snapshot.entityType),
+    })),
 
   setArchiveOpen: (open) => set({ archiveOpen: open }),
   setViewMode: (mode) => set({ viewMode: mode }),
-  setRiskToast: (toast) => set({ riskToast: toast }),
   setBlockInfo: (info) => set({ blockInfo: info }),
   setAgentProgress: (progress) =>
     set((state) => {
@@ -365,15 +346,7 @@ export const useOmniVisionStore = create<OmniVisionStore>((set) => ({
 
   // B2 — 历史最多 5 层
   pushHistory: (query, entityType) =>
-    set((state) => {
-      // 相同查询不重复入栈
-      if (state.history.length > 0 && state.history[state.history.length - 1].query === query) {
-        return {};
-      }
-      const next = [...state.history, { query, entityType, timestamp: Date.now() }];
-      if (next.length > 5) next.shift();
-      return { history: next };
-    }),
+    set((state) => ({ history: appendHistory(state.history, query, entityType) })),
   popHistoryTo: (index) => {
     let result: HistoryEntry | null = null;
     set((state) => {

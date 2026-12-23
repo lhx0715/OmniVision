@@ -10,18 +10,7 @@
  */
 import { localDictCheck, type RiskCheckResult } from '../../../shared/riskDict.js'
 
-function cfg() {
-  return {
-    LLM_API_KEY: process.env.LLM_API_KEY ?? '',
-    LLM_BASE_URL: process.env.LLM_BASE_URL ?? 'https://api.openai.com/v1',
-    LLM_MODEL: process.env.LLM_MODEL ?? 'gpt-4o',
-    LLM_ROUTER_MODEL: process.env.LLM_ROUTER_MODEL ?? '',
-  }
-}
-
-function hasLLM(): boolean {
-  return Boolean(process.env.LLM_API_KEY)
-}
+import { callLLM, modelConfig } from './llmClient.js'
 
 // ===== 意图分类结果 =====
 
@@ -69,7 +58,7 @@ const AUTHORITATIVE_DOMAINS: string[] = [
  * 通用搜索时排除，提高信息准确率
  */
 const LOW_QUALITY_DOMAINS: string[] = [
-  'zhihu.com/questions',  // 知乎问答（质量参差，摘要不可靠）
+  'zhihu.com/question', 'zhihu.com/questions',  // 知乎问答（质量参差，摘要不可靠）
   'baijiahao.baidu.com',  // 百家号（内容农场）
   'toutiao.com',          // 今日头条（标题党高发）
   'sohu.com',             // 搜狐号（自媒体聚合）
@@ -143,40 +132,15 @@ Class B 和 C 时 reason 为空字符串。`
  *
  * @returns IntentClass — LLM 不可用时降级为 C（放行通用搜索）
  */
-export async function classifyIntentWithLLM(query: string): Promise<{ intent: IntentClass; reason?: string } | null> {
-  if (!hasLLM()) {
+export async function classifyIntentWithLLM(query: string, signal?: AbortSignal): Promise<{ intent: IntentClass; reason?: string } | null> {
+  if (!modelConfig().LLM_API_KEY) {
     return null
   }
 
-  const { LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_ROUTER_MODEL } = cfg()
-  const routerModel = LLM_ROUTER_MODEL || LLM_MODEL
-
   try {
-    const res = await fetch(`${LLM_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${LLM_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: routerModel,
-        messages: [
-          { role: 'system', content: INTENT_CLASSIFY_PROMPT },
-          { role: 'user', content: query },
-        ],
-        temperature: 0,
-        max_tokens: 80,
-        response_format: { type: 'json_object' },
-      }),
+    const content = await callLLM(INTENT_CLASSIFY_PROMPT, query, {
+      temperature: 0, maxTokens: 80, jsonMode: true, timeoutMs: 8000, router: true, signal,
     })
-
-    if (!res.ok) {
-      console.warn(`[riskGuard] LLM 意图分类请求失败: HTTP ${res.status}`)
-      return null
-    }
-
-    const data = await res.json()
-    const content: string = data.choices?.[0]?.message?.content ?? ''
 
     let parsed: { intent?: string; reason?: string }
     try {
@@ -192,10 +156,11 @@ export async function classifyIntentWithLLM(query: string): Promise<{ intent: In
 
     const intent = (parsed.intent || 'C').toUpperCase()
     if (intent === 'A' || intent === 'B' || intent === 'C') {
-      return { intent, reason: parsed.reason }
+      return { intent, reason: typeof parsed.reason === 'string' ? parsed.reason : undefined }
     }
     return { intent: 'C' }
   } catch (err) {
+    signal?.throwIfAborted()
     console.warn('[riskGuard] LLM 意图分类异常:', (err as Error).message)
     return null
   }
@@ -216,11 +181,10 @@ export async function classifyIntentWithLLM(query: string): Promise<{ intent: In
  *
  * @returns IntentClassification
  */
-export async function classifyIntent(query: string): Promise<IntentClassification> {
+export async function classifyIntent(query: string, signal?: AbortSignal, localOnly = false): Promise<IntentClassification> {
   // 第一重：本地字典（Fast Path）— 只拦截绝对违规入口词
   const dictResult = localDictCheck(query)
   if (dictResult.blocked) {
-    console.log(`[riskGuard] 本地字典拦截(Class A): "${query}" → 命中 "${dictResult.matchedKeyword}"`)
     return {
       intent: 'A',
       blockReason: dictResult.reason,
@@ -229,11 +193,10 @@ export async function classifyIntent(query: string): Promise<IntentClassificatio
   }
 
   // 第二重：LLM 意图分类（Smart Path）
-  const llmResult = await classifyIntentWithLLM(query)
+  const llmResult = localOnly ? null : await classifyIntentWithLLM(query, signal)
 
   if (llmResult) {
     if (llmResult.intent === 'A') {
-      console.log(`[riskGuard] LLM 分类拦截(Class A): "${query}" → ${llmResult.reason}`)
       return {
         intent: 'A',
         blockReason: llmResult.reason || '输入内容包含敏感或受限主题，请修改后重试',
@@ -242,7 +205,6 @@ export async function classifyIntent(query: string): Promise<IntentClassificatio
     }
 
     if (llmResult.intent === 'B') {
-      console.log(`[riskGuard] LLM 分类(Class B 政治敏感，限制信源): "${query}"`)
       return {
         intent: 'B',
         includeDomains: AUTHORITATIVE_DOMAINS,
@@ -252,7 +214,6 @@ export async function classifyIntent(query: string): Promise<IntentClassificatio
   }
 
   // Class C 或 LLM 不可用时降级
-  console.log(`[riskGuard] 分类(Class C 通用搜索，排除垃圾源): "${query}"`)
   return {
     intent: 'C',
     excludeDomains: LOW_QUALITY_DOMAINS,
@@ -286,9 +247,7 @@ const BANNED_URL_PATTERNS: readonly RegExp[] = [
 /**
  * 过滤搜索来源列表，剔除违规数据源
  */
-export function filterSources(
-  sources: { title: string; url: string }[],
-): { title: string; url: string }[] {
+export function filterSources<T extends { title: string; url: string }>(sources: T[]): T[] {
   return sources.filter((src) => {
     if (BANNED_URL_PATTERNS.some((re) => re.test(src.url))) return false
     const titleCheck = localDictCheck(src.title)

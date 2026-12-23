@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { TrendingUp } from 'lucide-react';
+import { useId, useState } from 'react';
+import { CardFrame } from './CardFrame';
 import type { TrendCardData } from '@/types';
 
 /** 趋势折线配色（emerald / sky / amber / rose / cyan） */
@@ -36,7 +36,8 @@ interface SeriesPlot {
 }
 
 export default function TrendCard({ data }: { data: TrendCardData }) {
-  const series = data.trends ?? [];
+  const id = useId();
+  const series = (data.trends ?? []).filter(s => s.points?.length);
   const [hover, setHover] = useState<{ s: number; p: number } | null>(null);
 
   // ===== 坐标系计算 =====
@@ -57,10 +58,12 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
       if (!allX.includes(p.x)) allX.push(p.x);
     }
   }
-  const allNumeric = allX.every((x) => !isNaN(parseFloat(x)));
+  const allNumeric = allX.every((x) => Number.isFinite(Number(x)));
   if (allNumeric && allX.length > 1) {
     allX.sort((a, b) => parseFloat(a) - parseFloat(b));
   }
+
+  else if (allX.every(x => /^\d{4}[-/]/.test(x))) allX.sort();
 
   // 坐标轴说明（后端提供，缺失时按数据格式兜底推断）
   const xLabel = data.xLabel?.trim() || inferXAxisLabel(allX);
@@ -90,7 +93,7 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
 
   // 构建每条趋势的路径与点位
   const plots: SeriesPlot[] = series.map((s, si) => {
-    const pts: PlotPoint[] = s.points.map((p) => ({
+    const pts: PlotPoint[] = [...s.points].sort((a,b) => allX.indexOf(a.x) - allX.indexOf(b.x)).map((p) => ({
       px: xToPx(p.x),
       py: yToPy(p.y),
       x: p.x,
@@ -106,41 +109,20 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
   const yTicks = Array.from({ length: 5 }, (_, i) => yMin + ((yMax - yMin) * i) / 4);
 
   // X 轴标签密度控制（最多显示 8 个）
-  const xStep = allX.length > 8 ? Math.ceil(allX.length / 8) : 1;
+  const limit = allX.some(x => x.length > 5) ? 3 : 6;
+  const xStep = Math.ceil(allX.length / limit);
   const xLabels = allX.filter((_, i) => i % xStep === 0);
 
-  const hasMultiple = series.length > 1;
+  if (!series.length) return null;
 
   return (
-    <div className="dossier-card corner-brackets rounded-2xl border border-amber-500/15 p-6 h-full flex flex-col relative overflow-hidden
-                    hover:border-amber-500/40 hover:-translate-y-0.5 hover:shadow-2xl hover:shadow-amber-500/10">
-      {/* 背景大编号 */}
-      <span className="bg-number text-amber-500" style={{ top: '-1rem', right: '0.5rem' }}>06</span>
-
-      {/* 头部 */}
-      <div className="relative z-10 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <span className="pulse-dot amber inline-block h-2 w-2 rounded-full bg-amber-400" />
-          <span className="text-[11px] font-mono uppercase tracking-[0.25em] text-amber-400/90">
-            Trends
-          </span>
-          <span className="text-[10px] font-mono text-zinc-600">· 趋势分析</span>
-        </div>
-        <span className="classification-stamp text-amber-400 border-amber-500/30">
-          Metrics // Trend
-        </span>
-      </div>
-
-      <div className="relative z-10 mt-1 text-[10px] font-mono text-zinc-600 uppercase tracking-widest">
-        量化趋势 · {series.length} 条序列
-      </div>
-
+    <CardFrame type="trends" data={data}>
       {/* 折线图主体 */}
       <div className="relative z-10 mt-3 flex-1 flex flex-col">
-        <svg viewBox={`0 0 ${VW} ${VH}`} className="w-full h-auto" preserveAspectRatio="xMidYMid meet">
+        <svg viewBox={`0 0 ${VW} ${VH}`} className="w-full h-auto max-h-[320px]" role="img" aria-label={series.map(s => s.label).join("、")} preserveAspectRatio="xMidYMid meet">
           <defs>
             {plots.map((pl, i) => (
-              <linearGradient key={`grad-${i}`} id={`trend-area-${i}`} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient key={`grad-${i}`} id={`${id}-area-${i}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={pl.color} stopOpacity="0.22" />
                 <stop offset="100%" stopColor={pl.color} stopOpacity="0" />
               </linearGradient>
@@ -166,8 +148,8 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
                   x={plotX0 - 6}
                   y={py + 2.5}
                   textAnchor="end"
-                  className="fill-zinc-600"
-                  style={{ fontSize: '7px', fontFamily: 'monospace' }}
+                  className="fill-zinc-400"
+                  style={{ fontSize: '8px', fontFamily: 'monospace' }}
                 >
                   {fmt(t)}
                 </text>
@@ -182,7 +164,7 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
               y={(plotY0 + plotY1) / 2}
               textAnchor="middle"
               transform={`rotate(-90 12 ${(plotY0 + plotY1) / 2})`}
-              className="fill-zinc-500"
+              className="fill-zinc-400"
               style={{ fontSize: '8px', fontFamily: 'monospace', letterSpacing: '0.05em' }}
             >
               {yLabel}
@@ -201,8 +183,8 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
                 x={px}
                 y={plotY1 + 14}
                 textAnchor="middle"
-                className="fill-zinc-600"
-                style={{ fontSize: '7px', fontFamily: 'monospace' }}
+                className="fill-zinc-400"
+                style={{ fontSize: '8px', fontFamily: 'monospace' }}
               >
                 {x}
               </text>
@@ -215,7 +197,7 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
               x={(plotX0 + plotX1) / 2}
               y={VH - 4}
               textAnchor="middle"
-              className="fill-zinc-500"
+              className="fill-zinc-400"
               style={{ fontSize: '8px', fontFamily: 'monospace', letterSpacing: '0.05em' }}
             >
               {xLabel}
@@ -229,7 +211,7 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
               {pl.points.length > 1 && (
                 <path
                   d={`${pl.path} L ${pl.points[pl.points.length - 1].px.toFixed(1)} ${plotY1.toFixed(1)} L ${pl.points[0].px.toFixed(1)} ${plotY1.toFixed(1)} Z`}
-                  fill={`url(#trend-area-${si})`}
+                  fill={`url(#${id}-area-${si})`}
                 />
               )}
               {/* 折线 */}
@@ -262,6 +244,11 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
                       r="7"
                       fill="transparent"
                       style={{ cursor: 'pointer' }}
+                      tabIndex={0}
+                      aria-label={`${pl.label} ${p.x} ${p.y}`}
+                      onFocus={() => setHover({ s: si, p: pi })}
+                      onBlur={() => setHover(null)}
+                      onClick={() => setHover({ s: si, p: pi })}
                       onMouseEnter={() => setHover({ s: si, p: pi })}
                       onMouseLeave={() => setHover(null)}
                     />
@@ -312,51 +299,30 @@ export default function TrendCard({ data }: { data: TrendCardData }) {
                     fill={pl.color}
                     style={{ fontSize: '8px', fontFamily: 'monospace', fontWeight: 700 }}
                   >
-                    {fmt(p.y)}
+                    {p.y.toLocaleString('zh-CN', { maximumFractionDigits: 8 })}
                   </text>
                 </g>
               );
             })()}
         </svg>
 
-        {/* 图例（多趋势时显示） */}
-        {hasMultiple && (
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5">
-            {plots.map((pl, i) => (
-              <div
-                key={`legend-${i}`}
-                className="flex items-center gap-1.5 animate-fade-in"
-                style={{ animationDelay: `${i * 70}ms` }}
-              >
-                <span
-                  className="inline-block h-1.5 w-4 rounded-full"
-                  style={{ backgroundColor: pl.color }}
-                />
-                <span className="text-[10px] text-zinc-400 font-mono truncate max-w-[120px]">
-                  {pl.label}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 底部汇总条 */}
-      <div className="relative z-10 mt-3 pt-3 border-t border-amber-500/10 flex items-center justify-between">
-        <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-600">
-          Σ {series.length} 序列 · {allX.length} 节点
-        </span>
-        <div className="flex items-center gap-1">
-          {plots.map((pl, i) => (
-            <span
-              key={`bar-${i}`}
-              className="w-1 rounded-full"
-              style={{ height: '12px', backgroundColor: pl.color, opacity: 0.5 }}
-            />
-          ))}
-          <TrendingUp className="h-3 w-3 text-amber-400/60 ml-1" />
+        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
+          {plots.map(pl => <span key={pl.color} className="flex items-center gap-2 text-sm text-zinc-300">
+            <span className="h-2 w-2 rounded-full" style={{background: pl.color}} />{pl.label}
+          </span>)}
         </div>
+        <details className="mt-3 text-sm text-zinc-400">
+          <summary className="cursor-pointer text-xs hover:text-white">查看原始数据</summary>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left">
+              <thead><tr><th>{xLabel || '时间'}</th>{series.map((s,i) => <th key={i}>{s.label}</th>)}</tr></thead>
+              <tbody>{allX.map(x => <tr key={x} className="border-t border-white/10">
+                <td className="py-1">{x}</td>{series.map((s,i) => <td key={i}>{s.points.find(p => p.x === x)?.y ?? '—'}</td>)}
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </details>
       </div>
-    </div>
+    </CardFrame>
   );
 }

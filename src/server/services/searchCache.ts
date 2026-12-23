@@ -2,9 +2,8 @@ import crypto from 'crypto'
 import { prisma } from '../db.js'
 import type { AdapterSearchResult, SearchOpts, SourceName } from './sources/types.js'
 
-const TTL_HOURS = 24
-
-let lazyCleaned = false
+const TTL_MS = 24 * 60 * 60 * 1000
+let nextCleanup = 0
 
 export function makeCacheKey(
   query: string,
@@ -12,6 +11,7 @@ export function makeCacheKey(
   opts: SearchOpts,
 ): string {
   const parts = [
+    'docs-v2', opts.entityType,
     `q=${query}`,
     `s=${source}`,
     `m=${opts.maxResults ?? ''}`,
@@ -23,6 +23,7 @@ export function makeCacheKey(
 }
 
 export async function getCached(cacheKey: string): Promise<AdapterSearchResult | null> {
+  if (!prisma) return null
   try {
     const row = await prisma.searchCache.findUnique({
       where: { cacheKey },
@@ -30,17 +31,16 @@ export async function getCached(cacheKey: string): Promise<AdapterSearchResult |
 
     if (!row) return null
 
-    const cutoff = new Date()
-    cutoff.setHours(cutoff.getHours() - TTL_HOURS)
-    if (row.createdAt < cutoff) return null
+    if (Date.now() - row.createdAt.getTime() >= TTL_MS) return null
 
     const docs = JSON.parse(row.docsJson) as AdapterSearchResult['docs']
     const images = row.imagesJson ? (JSON.parse(row.imagesJson) as string[]) : undefined
+    if (!Array.isArray(docs) || (images && !Array.isArray(images))) return null
     const answer = row.answer ?? undefined
 
     return { docs, images, answer }
-  } catch (err) {
-    console.warn('[searchCache] 读取缓存失败，降级为真实搜索:', (err as Error).message)
+  } catch {
+    console.warn('[searchCache] 读取缓存失败，降级为真实搜索')
     return null
   }
 }
@@ -52,46 +52,29 @@ export async function setCache(
   dimension: SearchOpts['dimension'],
   result: AdapterSearchResult,
 ): Promise<void> {
+  if (!prisma || (!result.docs.length && !result.images?.length)) return
   try {
-    await prisma.searchCache.upsert({
-      where: { cacheKey },
-      update: {
-        query,
-        source,
-        dimension,
-        docsJson: JSON.stringify(result.docs),
-        imagesJson: result.images ? JSON.stringify(result.images) : null,
-        answer: result.answer ?? null,
-        createdAt: new Date(),
-      },
-      create: {
-        cacheKey,
-        query,
-        source,
-        dimension,
-        docsJson: JSON.stringify(result.docs),
-        imagesJson: result.images ? JSON.stringify(result.images) : null,
-        answer: result.answer ?? null,
-      },
-    })
-  } catch (err) {
-    console.warn('[searchCache] 写入缓存失败，不影响搜索:', (err as Error).message)
+    const data = {
+      query, source, dimension,
+      docsJson: JSON.stringify(result.docs),
+      imagesJson: result.images ? JSON.stringify(result.images) : null,
+      answer: result.answer ?? null,
+      createdAt: new Date(),
+    }
+    await prisma.searchCache.upsert({ where: { cacheKey }, update: data, create: { cacheKey, ...data } })
+  } catch {
+    console.warn('[searchCache] 写入缓存失败，不影响搜索')
   }
 }
 
+/** 最多每小时清理一次到期的搜索缓存。最终结果的保留期另算。 */
 export async function cleanExpired(): Promise<void> {
-  if (lazyCleaned) return
-  lazyCleaned = true
+  const now = Date.now()
+  if (!prisma || now < nextCleanup) return
+  nextCleanup = now + 3600000
   try {
-    const cutoff = new Date()
-    cutoff.setHours(cutoff.getHours() - TTL_HOURS)
-    const result = await prisma.searchCache.deleteMany({
-      where: { createdAt: { lte: cutoff } },
-    })
-    if (result.count > 0) {
-      console.log(`[searchCache] 清理 ${result.count} 条过期记录`)
-    }
-  } catch (err) {
-    console.warn('[searchCache] 清理过期记录失败:', (err as Error).message)
+    await prisma.searchCache.deleteMany({ where: { createdAt: { lte: new Date(now - TTL_MS) } } })
+  } catch {
+    console.warn('[searchCache] 清理过期记录失败')
   }
 }

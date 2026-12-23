@@ -19,9 +19,9 @@ export function normalizeUrl(url: string): string {
     }
     u.search = params.toString()
     u.hash = ''
-    let s = u.toString()
-    if (s.endsWith('/') && s.length > u.origin.length + 1) s = s.slice(0, -1)
-    return s.toLowerCase()
+    // Host 已由 URL 标准化，路径与参数值可能区分大小写。
+    if (u.pathname.length > 1 && u.pathname.endsWith('/')) u.pathname = u.pathname.slice(0, -1)
+    return u.toString()
   } catch {
     return url.toLowerCase()
   }
@@ -73,7 +73,7 @@ export function dedupe(docs: RawDoc[]): DedupeResult {
     const tokens = tokenize(doc.title)
 
     // 1. URL 精确匹配
-    let idx = urlIndex.get(nurl)
+    const idx = urlIndex.get(nurl)
     let merged = false
 
     if (idx !== undefined) {
@@ -85,8 +85,7 @@ export function dedupe(docs: RawDoc[]): DedupeResult {
     } else {
       // 2. 标题近重复
       for (let i = 0; i < result.length; i++) {
-        if (jaccard(tokens, titleTokens[i]) >= TITLE_THRESHOLD) {
-          idx = i
+        if (tokens.size >= 5 && jaccard(tokens, titleTokens[i]) >= TITLE_THRESHOLD) {
           const existingNurl = normalizeUrl(result[i].url)
           const sources = sourceMap.get(existingNurl) ?? []
           if (!sources.includes(doc.source)) sources.push(doc.source)

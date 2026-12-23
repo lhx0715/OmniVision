@@ -18,6 +18,7 @@ import {
 import { useAuthStore } from '@/store/auth';
 import { useExploreStore, type ExpSession } from '@/store/explore';
 import { cn } from '@/lib/utils';
+import AccountNotice from '@/components/AccountNotice';
 import UserMenu from '@/components/UserMenu';
 
 type FilterMode = 'all' | 'active' | 'archived';
@@ -27,6 +28,7 @@ export default function GraphLibrary() {
   const authUser = useAuthStore((s) => s.user);
   const authLoading = useAuthStore((s) => s.loading);
 
+  const error = useExploreStore(s => s.error);
   const sessions = useExploreStore((s) => s.sessions);
   const sessionsLoading = useExploreStore((s) => s.sessionsLoading);
   const loadSessions = useExploreStore((s) => s.loadSessions);
@@ -81,6 +83,7 @@ export default function GraphLibrary() {
       return;
     }
     await updateSession(editingId, { title: editingTitle.trim() });
+    if (useExploreStore.getState().error) return;
     setEditingId(null);
     setEditingTitle('');
   };
@@ -129,7 +132,7 @@ export default function GraphLibrary() {
       <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 h-[300px] w-[600px] rounded-full bg-violet-500/[0.05] blur-[120px]" />
 
       {/* Header */}
-      <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b border-white/[0.03]">
+      <header className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-4 border-b border-white/[0.03]">
         <div className="flex items-center gap-3">
           <button
             onClick={() => navigate('/')}
@@ -200,11 +203,12 @@ export default function GraphLibrary() {
 
       {/* 内容区 */}
       <main className="relative z-10 flex-1 p-6">
+        <AccountNotice error={error} retry={reload} dismiss={() => useExploreStore.getState().setError(null)} />
         {sessionsLoading ? (
           <div className="flex items-center justify-center py-20">
             <Loader2 className="h-5 w-5 text-violet-400 animate-spin" />
           </div>
-        ) : filteredSessions.length === 0 ? (
+        ) : error && !sessions.length ? null : filteredSessions.length === 0 ? (
           <EmptyState hasAny={sessions.length > 0} onNew={() => navigate('/explore')} />
         ) : (
           <SessionGrid

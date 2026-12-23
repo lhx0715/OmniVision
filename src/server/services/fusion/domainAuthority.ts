@@ -90,7 +90,8 @@ export function getDomainWeight(url: string): { weight: number; label: string } 
 
   let best: { weight: number; label: string } | null = null
   for (const entry of DOMAIN_AUTHORITY) {
-    if (domain === entry.pattern || domain.endsWith('.' + entry.pattern)) {
+    const pattern = entry.pattern.replace(/^\./, '')
+    if (domain === pattern || domain.endsWith('.' + pattern)) {
       if (!best || entry.weight > best.weight) {
         best = { weight: entry.weight, label: entry.label }
       }

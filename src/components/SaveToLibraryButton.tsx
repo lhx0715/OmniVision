@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useState } from 'react';
 import { Bookmark, BookmarkCheck, Loader2 } from 'lucide-react';
 import { useOmniVisionStore } from '@/store/omnivision';
@@ -23,7 +24,7 @@ export default function SaveToLibraryButton({ cardType, cardPayload }: SaveToLib
   const query = useOmniVisionStore((s) => s.query);
   const entityType = useOmniVisionStore((s) => s.entityType);
   const authUser = useAuthStore((s) => s.user);
-  const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'pending' | 'error'>('idle');
   const [dialogOpen, setDialogOpen] = useState(false);
 
   const handleSave = async () => {
@@ -48,23 +49,24 @@ export default function SaveToLibraryButton({ cardType, cardPayload }: SaveToLib
           entityType,
           cardType,
           cardPayload,
+          sources:useOmniVisionStore.getState().sources,
           folderId,
         }),
       });
 
       if (res.ok) {
-        setStatus('saved');
+        setStatus((await res.json()).indexed === false ? 'pending' : 'saved');
       } else {
         const data = await res.json().catch(() => ({}));
         console.warn('[save] 收藏失败:', data.error);
-        setStatus('idle');
+        setStatus('error');
       }
     } catch {
-      setStatus('idle');
+      setStatus('error');
     }
   };
 
-  const isSaved = status === 'saved';
+  const isSaved = status === 'saved' || status === 'pending';
   const isSaving = status === 'saving';
 
   return (
@@ -73,10 +75,10 @@ export default function SaveToLibraryButton({ cardType, cardPayload }: SaveToLib
         type="button"
         onClick={handleSave}
         disabled={isSaved || isSaving}
-        title={isSaved ? '已存入知识库' : '存入知识库'}
-        aria-label={isSaved ? '已存入知识库' : '存入知识库'}
+        title={isSaved ? '已存入云端收藏' : '存入云端收藏'}
+        aria-label={isSaved ? '已存入云端收藏' : '存入云端收藏'}
         className={cn(
-          'group/btn absolute top-2 right-2 z-30',
+          'group/btn relative',
           'flex h-7 w-7 items-center justify-center rounded-md border transition-all',
           isSaved
             ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
@@ -92,18 +94,16 @@ export default function SaveToLibraryButton({ cardType, cardPayload }: SaveToLib
         ) : (
           <Bookmark className="h-3.5 w-3.5" />
         )}
-        {/* 收藏成功动画 */}
-        {isSaved && (
-          <span className="absolute inset-0 rounded-md border border-cyan-400/60 animate-ping" style={{ animationDuration: '0.8s' }} />
-        )}
       </button>
 
+      {status === 'pending' && <span role="status" className="text-xs text-amber-300">已收藏，图谱提取失败</span>}
+      {status === 'error' && <span role="alert" className="text-xs text-rose-300">收藏失败，请重试</span>}
       {/* 文件夹选择弹窗 */}
-      {dialogOpen && (
+      {dialogOpen && createPortal(
         <FolderSelectDialog
           onClose={() => setDialogOpen(false)}
           onConfirm={handleConfirm}
-        />
+        />, document.body
       )}
     </>
   );

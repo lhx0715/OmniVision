@@ -1,25 +1,14 @@
+import { z } from 'zod'
 import { prisma, uuid } from '../db.js'
-import type { EntityType, CardType, CardData, GameplayCardData, DarksideCardData, TimelineCardData, VerdictCardData } from '@shared/types.js'
+import { callLLM, extractJSON, modelConfig } from './llmClient.js'
+import type { EntityType, CardType, CardData, GameplayCardData, DarksideCardData, TimelineCardData } from '@shared/types.js'
 
-interface CardContext {
+export interface CardContext {
   sourceQuery: string
   entityName: string
   entityType: EntityType | null
   cardType: CardType
   cardPayload: CardData
-}
-
-function cfg() {
-  return {
-    LLM_API_KEY: process.env.LLM_API_KEY ?? '',
-    LLM_BASE_URL: process.env.LLM_BASE_URL ?? 'https://api.openai.com/v1',
-    LLM_MODEL: process.env.LLM_MODEL ?? 'gpt-4o',
-    LLM_ROUTER_MODEL: process.env.LLM_ROUTER_MODEL ?? '',
-  }
-}
-
-function hasLLM(): boolean {
-  return Boolean(process.env.LLM_API_KEY)
 }
 
 interface RawRelation {
@@ -31,7 +20,7 @@ interface RawRelation {
 }
 
 function normalizeType(t?: string): string | null {
-  if (!t) return null
+  if (typeof t !== 'string' || !t) return null
   const u = t.toUpperCase()
   if (u === 'HUMAN' || u === 'EVENT' || u === 'ITEM') return u
   if (t.includes('人')) return 'HUMAN'
@@ -60,127 +49,45 @@ const RELATION_EXTRACT_PROMPT = `你是知识图谱关系抽取器。从情报�
 
 function buildRelationPrompt(card: CardContext): string {
   const { entityName, entityType, cardType, cardPayload } = card
-  const payloadStr = JSON.stringify(cardPayload, null, 2)
+  const payloadStr = JSON.stringify(cardPayload)
   return `主实体：${entityName}（类型：${entityType ?? '未知'}）
 卡片类型：${cardType}
 卡片内容：
 ${payloadStr}`
 }
 
-async function extractRelationsViaLLM(card: CardContext): Promise<RawRelation[]> {
-  if (card.cardType === 'gameplay') return []
-  if (!hasLLM()) return []
+const relationSchema = z.object({
+  from: z.string().trim().min(1).max(255),
+  to: z.string().trim().min(1).max(255),
+  relation: z.string().trim().min(1).max(100),
+  fromType: z.string().nullish(),
+  toType: z.string().nullish(),
+})
 
-  const { LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_ROUTER_MODEL } = cfg()
-
+async function extractRelationsViaLLM(card: CardContext, signal?: AbortSignal): Promise<RawRelation[]> {
+  if (card.cardType === 'gameplay' || signal?.aborted || !modelConfig().LLM_API_KEY) return []
   try {
-    const res = await fetch(`${LLM_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${LLM_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: LLM_ROUTER_MODEL || LLM_MODEL,
-        messages: [
-          { role: 'system', content: RELATION_EXTRACT_PROMPT },
-          { role: 'user', content: buildRelationPrompt(card) },
-        ],
-        temperature: 0,
-        response_format: { type: 'json_object' },
-      }),
+    const content = await callLLM(RELATION_EXTRACT_PROMPT, buildRelationPrompt(card), {
+      router: true,
+      jsonMode: true,
+      temperature: 0,
+      maxTokens: 1200,
+      timeoutMs: 8_000,
+      signal,
     })
-
-    if (!res.ok) {
-      console.warn(`[graphExtractor] LLM 关系抽取失败: HTTP ${res.status}，降级`)
-      return []
-    }
-
-    const data = await res.json()
-    const content: string = data.choices?.[0]?.message?.content ?? ''
-
-    let parsed: { relations?: RawRelation[] }
-    try {
-      parsed = JSON.parse(content)
-    } catch {
-      const match = content.match(/\{[\s\S]*\}/)
-      if (!match) {
-        console.warn('[graphExtractor] LLM 关系抽取返回非 JSON，降级')
-        return []
-      }
-      parsed = JSON.parse(match[0])
-    }
-
-    const relations = Array.isArray(parsed.relations) ? parsed.relations : []
-    return relations
-      .filter(
-        (r) =>
-          r &&
-          typeof r.from === 'string' &&
-          typeof r.to === 'string' &&
-          typeof r.relation === 'string',
-      )
-      .filter((r) => r.from.trim() && r.to.trim() && r.relation.trim())
-      .map((r) => ({
-        from: r.from.trim(),
-        to: r.to.trim(),
-        relation: r.relation.trim(),
-        fromType: normalizeType(r.fromType),
-        toType: normalizeType(r.toType),
-      }))
-  } catch (err) {
-    console.warn('[graphExtractor] LLM 关系抽取异常，降级:', (err as Error).message)
+    const { relations } = z.object({ relations: z.array(z.unknown()) }).parse(extractJSON(content))
+    const evidence = card.entityName + '\n' + JSON.stringify(card.cardPayload)
+    return relations.slice(0, 20).flatMap(entry => {
+      const parsed = relationSchema.safeParse(entry)
+      if (!parsed.success) return []
+      const { from, to, relation, fromType, toType } = parsed.data
+      if (from === to || !evidence.includes(from) || !evidence.includes(to)) return []
+      return [{ from, to, relation, fromType: normalizeType(fromType), toType: normalizeType(toType) }]
+    })
+  } catch {
+    if (!signal?.aborted) console.warn('[graph] 语义抽取不可用，保留卡片已有关系')
     return []
   }
-}
-
-async function getOrCreateEntity(userId: string, name: string, entityType: string | null, sourceQuery: string): Promise<string> {
-  const existing = await prisma.entity.findUnique({
-    where: { userId_name: { userId, name } },
-  })
-
-  if (existing) return existing.id
-
-  const id = uuid()
-  await prisma.entity.create({
-    data: {
-      id,
-      userId,
-      name,
-      entityType,
-      sourceQuery,
-    },
-  })
-
-  return id
-}
-
-async function getOrCreateRelation(
-  userId: string,
-  fromEntityId: string,
-  toEntityId: string,
-  relationType: string,
-  sourceCardType: string,
-  sourceQuery: string,
-): Promise<void> {
-  const existing = await prisma.relation.findUnique({
-    where: { userId_fromEntityId_toEntityId_relationType: { userId, fromEntityId, toEntityId, relationType } },
-  })
-
-  if (existing) return
-
-  const id = uuid()
-  await prisma.relation.create({
-    data: {
-      id,
-      userId,
-      fromEntityId,
-      toEntityId,
-      relationType,
-      sourceCardType,
-      sourceQuery,
-    },
-  })
 }
 
 /**
@@ -201,29 +108,29 @@ export interface MemoryEdge {
   sourceQuery: string | null
 }
 
-/**
- * 纯函数版本：从卡片抽取实体/关系到内存结构，不写库。
- * 既有 extractGraphFromCard 在其上做"写库"封装。
- */
-export async function extractCardGraphToMemory(card: CardContext): Promise<{ nodes: MemoryNode[]; edges: MemoryEdge[] }> {
+// 优先读取卡片自带的结构化关系，模型只做补充。模型超时仍保留可直接读取的节点和边。
+export async function extractCardGraphToMemory(
+  card: CardContext,
+  signal?: AbortSignal,
+): Promise<{ nodes: MemoryNode[]; edges: MemoryEdge[] }> {
   const { sourceQuery, entityName, entityType, cardType, cardPayload } = card
   const mainLabel = entityName.trim()
-  const nodes: MemoryNode[] = []
+  const nodes = new Map<string, MemoryNode>()
   const edges: MemoryEdge[] = []
 
   // 辅助：添加节点（按 label 去重）
   const addNode = (label: string, et: string | null, isMain: boolean) => {
     const trimmed = label.trim()
     if (!trimmed) return
-    if (nodes.some((n) => n.label === trimmed)) return
-    nodes.push({ label: trimmed, entityType: et, sourceQuery, isMain })
+    if (nodes.has(trimmed)) return
+    nodes.set(trimmed, { label: trimmed, entityType: et, sourceQuery, isMain })
   }
 
   // 辅助：添加边
   const addEdge = (from: string, to: string, relation: string, sourceCardType: string) => {
     const f = from.trim()
     const t = to.trim()
-    if (!f || !t || !relation.trim()) return
+    if (!f || !t || !relation.trim() || f === t) return
     edges.push({ from: f, to: t, relation: relation.trim(), sourceCardType, sourceQuery })
   }
 
@@ -266,7 +173,7 @@ export async function extractCardGraphToMemory(card: CardContext): Promise<{ nod
           addEdge(fromName, toName, relType, 'gameplay')
         }
       }
-      // 主实体与每个 stakeholder 的"关联"边（getOrCreateRelation 在写库时去重）
+      // 主实体与每个 stakeholder 的"关联"边
       for (const s of payload.stakeholders) {
         const name = s.name?.trim()
         if (!name || name === mainLabel) continue
@@ -293,44 +200,61 @@ export async function extractCardGraphToMemory(card: CardContext): Promise<{ nod
   }
 
   // LLM 语义抽取
-  const llmRelations = await extractRelationsViaLLM(card)
+  const llmRelations = await extractRelationsViaLLM(card, signal)
   for (const r of llmRelations) {
     addNode(r.from, r.fromType, false)
     addNode(r.to, r.toType, false)
     addEdge(r.from, r.to, r.relation, 'llm')
   }
-  if (llmRelations.length > 0) {
-    console.log(`[graphExtractor] LLM 语义抽取: ${llmRelations.length} 条关系`)
-  }
-
-  return { nodes, edges }
+  return { nodes: [...nodes.values()], edges }
 }
 
-export async function extractGraphFromCard(userId: string, card: CardContext): Promise<void> {
-  const { sourceQuery, entityName, entityType, cardType } = card
+export async function extractGraphFromCard(userId: string, cardId:string, card: CardContext): Promise<void> {
+  const { nodes, edges } = await extractCardGraphToMemory(card)
+  if (!nodes.length) return
 
-  // 复用纯函数版本：拿到内存结构后再写库
-  const { nodes: memNodes, edges: memEdges } = await extractCardGraphToMemory(card)
+  // 模型响应完成后再开启短事务。批量写入并复用已有实体，避免按节点逐一查询。
+  await prisma.$transaction(async tx => {
+    // 串行处理同一用户的写入，避免异步抽取在删除收藏后又生成节点。
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`
+    if (!await tx.knowledgeItem.findFirst({ where:{id:cardId,userId}, select:{id:true} })) return
+    await tx.entity.createMany({
+      data: nodes.map(node => ({
+        id: uuid(),
+        userId,
+        name: node.label,
+        hasLegacy: false,
+        entityType: node.entityType ?? 'ITEM',
+        sourceQuery: node.sourceQuery,
+      })),
+      skipDuplicates: true,
+    })
+    await tx.entity.updateMany({
+      where:{ userId, name:{in:nodes.map(n=>n.label)}, NOT:{cardIds:{has:cardId}} },
+      data:{cardIds:{push:cardId}},
+    })
+    if (!edges.length) return
 
-  // 为每个节点创建/获取全局实体（主实体类型优先用 card.entityType）
-  const idMap = new Map<string, string>()
-  for (const n of memNodes) {
-    const et = n.isMain ? (entityType ?? 'ITEM') : (n.entityType ?? 'ITEM')
-    const eid = await getOrCreateEntity(userId, n.label, et, n.sourceQuery ?? sourceQuery)
-    idMap.set(n.label, eid)
-  }
-
-  // 为每条边创建/获取全局关系（getOrCreateRelation 内部按 unique 约束去重）
-  for (const e of memEdges) {
-    const fromId = idMap.get(e.from)
-    const toId = idMap.get(e.to)
-    if (!fromId || !toId) continue
-    await getOrCreateRelation(userId, fromId, toId, e.relation, e.sourceCardType ?? 'llm', e.sourceQuery ?? sourceQuery)
-  }
-
-  console.log(`[graphExtractor] 图谱更新: entity=${entityName}, cardType=${cardType}`)
-}
-
-function normalizeEntityName(name: string): string {
-  return name.trim()
+    const rows = await tx.entity.findMany({
+      where: { userId, name: { in: nodes.map(node => node.label) } },
+      select: { id: true, name: true },
+    })
+    const ids = new Map(rows.map(row => [row.name, row.id]))
+    const relations = edges.flatMap(edge => {
+      const fromEntityId = ids.get(edge.from)
+      const toEntityId = ids.get(edge.to)
+      if (!fromEntityId || !toEntityId) return []
+      return [{
+        id: uuid(), userId, fromEntityId, toEntityId, relationType: edge.relation, hasLegacy: false,
+        sourceCardType: edge.sourceCardType, sourceQuery: edge.sourceQuery,
+      }]
+    })
+    if (!relations.length) return
+    await tx.relation.createMany({ data: relations, skipDuplicates: true })
+    await tx.relation.updateMany({
+      where:{ userId, NOT:{cardIds:{has:cardId}}, OR:relations.map(({fromEntityId,toEntityId,relationType}) =>
+        ({fromEntityId,toEntityId,relationType})) },
+      data:{cardIds:{push:cardId}},
+    })
+  })
 }

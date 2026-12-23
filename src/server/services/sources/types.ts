@@ -7,6 +7,7 @@
 import type { EntityType } from '@shared/types.js'
 
 export type SourceName =
+  | 'wikipedia'
   | 'tavily'
   | 'exa'
   | 'github'
@@ -15,7 +16,7 @@ export type SourceName =
   | 'searxng' // 自建元搜索引擎（无限免费，大会主力源）
   | 'serper' // Serper.dev（Google SERP，2500次/月免费）
   | 'duckduckgo' // DuckDuckGo Instant Answer（完全免费兜底）
-  | 'openverse' // Openverse 开放图片搜索（免费无限，影像档案 Gallery 图片源）
+  | 'openverse' // Openverse 图片检索
 
 export type Dimension =
   | 'verdict'
@@ -40,6 +41,9 @@ export interface RawDoc {
 
 /** 单次适配器检索选项 */
 export interface SearchOpts {
+  signal?: AbortSignal
+  refresh?: boolean
+  subject?: string
   entityType: EntityType
   dimension?: Dimension // 维度路由用
   includeDomains?: string[] // B 类强制白名单

@@ -14,8 +14,11 @@ dist-ssr
 
 # 环境变量(含密钥,严禁提交)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+.vercel/
+*.dump
+*.pgbackup
 
 # Trae IDE 工具集(独立 git 仓库,非项目代码)
 agent-skills
@@ -32,7 +35,7 @@ agent-skills
 *.sw?
 .vite
 
-# 数据目录（含 SQLite 数据库 omnivision.db，本地运行产物，严禁提交）
+# 本地数据目录
 data/
 
 # 根目录工作笔记（产品思考/分析，非代码资产）
@@ -43,3 +46,6 @@ scripts/test-token.txt
 
 # Trae IDE 工作文档（计划/分析，非项目代码资产）
 .trae/
+# Browser test output
+/test-results/
+/playwright-report/

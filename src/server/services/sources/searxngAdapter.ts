@@ -1,14 +1,4 @@
-/**
- * SearXNG 适配器（大会主力源）
- *
- * SearXNG 是开源自托管元搜索引擎，聚合 Google/Bing/DuckDuckGo 等 70+ 搜索引擎结果。
- * 完全免费、无调用上限——大会突发流量场景下最稳的方案。
- *
- * 部署：见 docker/searxng/（docker compose up -d 即可）。
- * 配置：SEARXNG_URL 指向自建实例（如 http://localhost:8080），无需 API key。
- *
- * 返回 JSON 格式需在 settings.yml 中启用 search.formats: [html, json]。
- */
+/** 自建 SearXNG 元搜索。服务端需要开启 JSON 格式，部署说明见 docker/searxng。 */
 import type { SourceAdapter, AdapterSearchResult, RawDoc, SearchOpts } from './types.js'
 import { fetchWithTimeout, isAbortError } from '../httpUtils.js'
 import { markRateLimited, parseRetryAfter, recordSuccess } from '../quotaGuard.js'
@@ -48,9 +38,6 @@ export const searxngAdapter: SourceAdapter = {
       categories: 'general',
       pageno: '1',
     })
-    if (opts.maxResults && opts.maxResults > 0) {
-      // SearXNG 无精确 num 参数，取引擎默认；这里用于客户端裁剪
-    }
     const maxResults = opts.maxResults ?? DEFAULT_MAX
 
     let res: Response
@@ -59,6 +46,7 @@ export const searxngAdapter: SourceAdapter = {
         `${baseUrl}/search?${params.toString()}`,
         {
           method: 'GET',
+          signal: opts.signal,
           headers: {
             Accept: 'application/json',
             // 部分 SearXNG 实例要求 UA，避免被反爬拦截

@@ -149,10 +149,15 @@ export async function updateSession(
 }
 
 export async function deleteSession(userId: string, sessionId: string): Promise<boolean> {
-  const result = await prisma.explorationSession.deleteMany({
-    where: { id: sessionId, userId },
+  return prisma.$transaction(async tx => {
+    const result = await tx.explorationSession.deleteMany({ where: { id: sessionId, userId } })
+    if (!result.count) return false
+    const where = { userId, sessionId }
+    await tx.explorationEdge.deleteMany({ where })
+    await tx.explorationNode.deleteMany({ where })
+    await tx.explorationStep.deleteMany({ where })
+    return true
   })
-  return result.count > 0
 }
 
 export async function getSessionGraph(userId: string, sessionId: string): Promise<{
@@ -209,8 +214,8 @@ export async function getSessionGraph(userId: string, sessionId: string): Promis
       targetLabel: s.targetLabel ?? null,
       question: s.question,
       answerSummary: s.answerSummary ?? null,
-      addedNodeIds: safeParseArray(s.addedNodeIds),
-      addedEdgeIds: safeParseArray(s.addedEdgeIds),
+      addedNodeIds: parseIds(s.addedNodeIds),
+      addedEdgeIds: parseIds(s.addedEdgeIds),
       sources: safeParseArray(s.sources),
       createdAt: s.createdAt.toISOString(),
     })),
@@ -287,6 +292,7 @@ export async function writeStep(
 ): Promise<ExplorationStep> {
   const stepId = uuid()
 
+  const nodeCount = await prisma.explorationNode.count({ where: { userId, sessionId } })
   await prisma.$transaction([
     prisma.explorationStep.create({
       data: {
@@ -304,19 +310,14 @@ export async function writeStep(
       },
     }),
     prisma.explorationSession.update({
-      where: { id: sessionId },
+      where: { id: sessionId, userId },
       data: {
+        nodeCount,
         stepCount: opts.stepIndex,
         updatedAt: new Date(),
       },
     }),
   ])
-
-  const nodeCount = await prisma.explorationNode.count({ where: { sessionId } })
-  await prisma.explorationSession.update({
-    where: { id: sessionId },
-    data: { nodeCount },
-  })
 
   return {
     id: stepId,
@@ -334,39 +335,66 @@ export async function writeStep(
 }
 
 export async function deleteStep(userId: string, sessionId: string, stepIndex: number): Promise<boolean> {
-  await prisma.$transaction([
-    prisma.explorationEdge.deleteMany({
-      where: { sessionId, createdByStep: stepIndex },
-    }),
-    prisma.explorationNode.deleteMany({
-      where: { sessionId, createdByStep: stepIndex },
-    }),
-    prisma.explorationStep.deleteMany({
-      where: { sessionId, stepIndex },
-    }),
-  ])
+  return prisma.$transaction(async tx => {
+    const scope = { userId, sessionId }
+    const result = await tx.explorationStep.deleteMany({ where: { ...scope, stepIndex } })
+    if (!result.count) return false
 
-  const [maxStep, nodeCount] = await Promise.all([
-    prisma.explorationStep.aggregate({
-      where: { sessionId },
-      _max: { stepIndex: true },
-    }),
-    prisma.explorationNode.count({ where: { sessionId } }),
-  ])
+    const removedNodes = await tx.explorationNode.findMany({
+      where: { ...scope, createdByStep: stepIndex },
+      select: { id: true },
+    })
+    const nodeIds = removedNodes.map(node => node.id)
+    const removedEdges = await tx.explorationEdge.findMany({
+      where: {
+        ...scope,
+        OR: [{ createdByStep: stepIndex }, { fromNodeId: { in: nodeIds } }, { toNodeId: { in: nodeIds } }],
+      },
+      select: { id: true },
+    })
+    const edgeIds = new Set(removedEdges.map(edge => edge.id))
+    await tx.explorationEdge.deleteMany({ where: { ...scope, id: { in: [...edgeIds] } } })
+    await tx.explorationNode.deleteMany({ where: { ...scope, createdByStep: stepIndex } })
 
-  await prisma.explorationSession.update({
-    where: { id: sessionId },
-    data: {
-      stepCount: maxStep._max.stepIndex ?? 0,
-      nodeCount,
-      updatedAt: new Date(),
-    },
-  })
+    // 回退中间步骤后，后续步骤及其新增节点、边沿用连续编号，保留历史问题和回答。
+    const later = await tx.explorationStep.findMany({
+      where: { ...scope, stepIndex: { gt: stepIndex } },
+      select: { id: true, targetNodeId: true, addedEdgeIds: true },
+      orderBy: { stepIndex: 'asc' },
+    })
+    for (const step of later) {
+      const remainingEdges = parseIds(step.addedEdgeIds).filter(id => !edgeIds.has(id))
+      await tx.explorationStep.update({
+        where: { id: step.id, ...scope },
+        data: {
+          stepIndex: { decrement: 1 },
+          targetNodeId: nodeIds.includes(step.targetNodeId) ? null : step.targetNodeId,
+          addedEdgeIds: JSON.stringify(remainingEdges),
+        },
+      })
+    }
+    const renumber = {
+      where: { ...scope, createdByStep: { gt: stepIndex } },
+      data: { createdByStep: { decrement: 1 } },
+    }
+    await tx.explorationNode.updateMany(renumber)
+    await tx.explorationEdge.updateMany(renumber)
 
-  return true
+    const nodeCount = await tx.explorationNode.count({ where: scope })
+    const last = await tx.explorationStep.aggregate({ where: scope, _max: { stepIndex: true } })
+    await tx.explorationSession.update({
+      where: { id: sessionId, userId },
+      data: { stepCount: last._max.stepIndex ?? 0, nodeCount, updatedAt: new Date() },
+    })
+    return true
+  }, { isolationLevel: 'Serializable' })
 }
 
-function safeParseArray(json: string | null | undefined): any[] {
+function parseIds(json: string | null): string[] {
+  return safeParseArray(json).filter((id): id is string => typeof id === 'string')
+}
+
+function safeParseArray(json: string | null | undefined): unknown[] {
   if (!json) return []
   try {
     const arr = JSON.parse(json)

@@ -1,73 +1,57 @@
-import { useState } from 'react';
-import { Download, AlertCircle } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Download, X, FileText, Clipboard, Printer } from 'lucide-react';
 import { useOmniVisionStore } from '@/store/omnivision';
-import { cn } from '@/lib/utils';
-import { generateReportHTML } from '@/lib/exportReport';
+import { generateReportHTML, generateReportMarkdown, type ReportParams } from '@/lib/exportReport';
 
-interface ExportButtonProps {
-  /** 档案编号（由 Home 页生成） */
-  fileNo: string;
-}
+export default function ExportButton({ fileNo }: { fileNo: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [message, setMessage] = useState('');
 
-export default function ExportButton({ fileNo }: ExportButtonProps) {
-  const phase = useOmniVisionStore((s) => s.phase);
-  const [error, setError] = useState<string | null>(null);
-
-  if (phase !== 'results') return null;
-
-  const handleExport = () => {
-    setError(null);
+  async function save(format: 'html' | 'md' | 'clipboard') {
     try {
-      const state = useOmniVisionStore.getState();
-      const html = generateReportHTML({
-        fileNo,
-        query: state.query,
-        entityType: state.entityType,
-        cards: state.cards,
-        sources: state.sources,
-      });
-
-      // 用 Blob + 临时 <a> 直接下载 HTML 文件，避免弹窗被拦截
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `OmniVision_${fileNo}_${state.query || 'report'}.html`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      // 释放 URL 对象
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const s = useOmniVisionStore.getState();
+      const report: ReportParams = {
+        fileNo, engineMode: s.engineMode, cacheStatus: s.cacheStatus, generatedAt: s.generatedAt,
+        query: s.compareMode ? s.compareQueryA : s.query, cards: s.cards, entityType: s.entityType, sources: s.sources,
+        compare: s.compareMode ? { query: s.compareQueryB, cards: s.cardsB, entityType: s.entityTypeB, sources: s.sourcesB } : undefined,
+        summary: s.compareSummary,
+      };
+      if (format === 'clipboard') {
+        await navigator.clipboard.writeText(generateReportMarkdown(report));
+        setMessage('已复制 Markdown 文本');
+        return;
+      }
+      const html = format === 'html';
+      const body = html ? generateReportHTML(report) : generateReportMarkdown(report);
+      const blob = new Blob([body], {type: html ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8'});
+      const link = document.createElement('a');
+      link.download = `OmniVision_${s.query.replace(/[\\/:*?"<>|]/g,'_').slice(0,54)}_${fileNo}.${format}`;
+      link.href = URL.createObjectURL(blob);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      dialog.current?.close();
     } catch {
-      setError('导出失败，请重试');
+      setMessage(format === 'clipboard' ? '无法访问剪贴板，请下载 Markdown 文件。' : '下载失败，请重试。');
     }
-  };
+  }
 
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <button
-        type="button"
-        onClick={handleExport}
-        title="导出情报报告（打印版）"
-        aria-label="导出情报报告"
-        className={cn(
-          'inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/5',
-          'px-2 py-0.5 text-[10px] font-mono tracking-wider uppercase text-cyan-300',
-          'transition-colors hover:border-cyan-400/60 hover:bg-cyan-500/15 hover:text-cyan-200',
-        )}
-      >
-        <Download className="h-2.5 w-2.5" />
-        导出报告
-      </button>
-      {error && (
-        <span
-          className="inline-flex items-center gap-1 text-[9px] font-mono text-rose-400 animate-fade-in"
-          role="alert"
-        >
-          <AlertCircle className="h-2.5 w-2.5" />
-          {error}
-        </span>
-      )}
-    </span>
-  );
+  return <>
+    <button type="button" onClick={() => { setMessage(''); dialog.current?.showModal(); }} className="report-action"><Download />导出报告</button>
+    <dialog ref={dialog} className="guide" aria-label="导出报告" onClick={e => {
+      if (e.target === dialog.current) dialog.current?.close();
+    }}>
+      <div>
+        <div className="section-heading"><h2>导出报告</h2><button aria-label="关闭导出" onClick={() => dialog.current?.close()}><X /></button></div>
+        <p>包含全部结果卡片、趋势数据和来源。选择 HTML 后可在浏览器打印或另存为 PDF。</p>
+        <div className="mt-5 grid gap-3">
+          <button className="report-action" onClick={() => save('html')}><Printer />下载 HTML 打印版</button>
+          <button className="report-action" onClick={() => save('md')}><FileText />下载 Markdown</button>
+          <button className="report-action" onClick={() => save('clipboard')}><Clipboard />复制 Markdown</button>
+          <span role="status">{message}</span>
+        </div>
+      </div>
+    </dialog>
+  </>;
 }

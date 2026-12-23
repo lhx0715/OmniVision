@@ -52,7 +52,7 @@ export const githubAdapter: SourceAdapter = {
 
     let res: Response
     try {
-      res = await fetchWithTimeout(`${GITHUB_URL}?${params.toString()}`, { headers }, 15000)
+      res = await fetchWithTimeout(`${GITHUB_URL}?${params.toString()}`, { headers, signal: opts.signal }, 15000)
     } catch (err) {
       // 超时或网络失败时降级为空，不阻塞主流程
       console.warn(`[sources] GitHub 搜索${isAbortError(err) ? '超时' : '失败'}:`, (err as Error).message)
