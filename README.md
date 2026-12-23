@@ -133,7 +133,7 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-- 发布后可执行 `OV_URL=https://www.omnivision.top npm run test:smoke`。使用隔离的桌面和手机浏览器环境，从实际部署的资源验证首页、对比、导出、档案、图谱、研究、导入、OCR、备份与周报。线上测试仅放行同源静态 GET 请求及健康和能力查询，检索、对比和联网结果由本地样例提供。账户写入和模型调用需要在单独的测试环境验证。默认使用本机 Chrome。
+- 发布后可执行 `OV_URL=https://www.omnivision.top npm run test:smoke`。使用隔离的桌面和手机浏览器环境，从实际部署的资源验证首页、对比、导出、档案、图谱、研究、导入、OCR、备份与周报。线上测试仅放行同源静态 GET 请求及健康和能力查询，检索、对比和联网结果由本地样例提供。账户写入和模型调用需要在单独的测试环境验证。默认使用本机 Chrome。也可在 [GitHub Actions](https://github.com/lhx0715/OmniVision/actions/workflows/production-smoke.yml) 中选择 main 并点击 Run workflow，使用云端 Chromium 检查原域名，无需生产凭据。
 - 浏览器测试读取刚构建的 `dist`，在 43173 和 43101 端口启动隔离的前后端。已安装 Chrome 的 macOS 或 Linux 环境也可以跳过 Chromium 安装，运行 `PLAYWRIGHT_CHANNEL=chrome npm run test:browser`。
 - 数据库集成测试默认跳过。使用单独的本机测试库 `omnivision_test`，初始化后把连接串放入 `OMNIVISION_TEST_DATABASE_URL` 再运行 `npm test`。完整流程见 [GitHub Actions](.github/workflows/check.yml)。
 - 本地预览先停止开发服务，再执行 `npm run build` 和 `npm run preview`。预览命令会同时启动 Vite 和 API。若需变更 API 端口，可在启动时指定 `PORT`。

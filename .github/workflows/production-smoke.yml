@@ -1,0 +1,27 @@
+name: Production smoke test
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'lhx0715/OmniVision' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Test the original site from clean desktop and mobile profiles
+        env:
+          OV_URL: https://www.omnivision.top
+          PLAYWRIGHT_CHANNEL: chromium
+        run: npm run test:smoke
