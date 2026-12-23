@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler } from 'express'
 import cors from 'cors'
 import { databaseConfigured } from './db.js'
 import { accountsConfigured, AuthError } from './services/authService.js'
+import { modelUnavailable, refreshModelAvailability } from './services/modelAvailability.js'
 import { hasLLM } from './services/llmEngine.js'
 import authRoutes from './routes/auth.js'
 import searchRoutes from './routes/search.js'
@@ -28,16 +29,27 @@ app.use('/api', (_req, res, next) => {
   res.set('Cache-Control', 'no-store')
   next()
 })
+// Each serverless instance checks provider availability independently, even on direct API calls.
+app.all([
+  '/api/health', '/api/search', '/api/clarify', '/api/compare', '/api/expand', '/api/ask',
+  '/api/ingest/capabilities', '/api/ingest/organize', '/api/research/capabilities', '/api/research/analyze',
+  '/api/explore/sessions/:id/ask', '/api/library', '/api/folders/:id/generate-graph',
+], (req, _res, next) => {
+  if (req.method === 'POST' || req.path.endsWith('/health') || req.path.endsWith('/capabilities')) {
+    refreshModelAvailability().then(() => next(), next)
+  } else next()
+})
 app.use('/api/ingest', ingestRoutes)
 app.use('/api/auth', express.json({ limit: '8kb' }))
 app.use(express.json({ limit: '512kb' }))
 
-// 仅说明已配置的能力。健康检查不连接数据库，也不会产生外部 API 请求。
+// 不返回服务商、额度或密钥。数据库状态仅表示已配置。
 app.get('/api/health', (_req, res) => {
   res.json({
     success: true,
     message: 'ok',
     engine: hasLLM() ? 'live' : 'mock',
+    ...(modelUnavailable() && { modelUnavailable: true }),
     accounts: accountsConfigured,
     database: databaseConfigured,
   })

@@ -145,3 +145,17 @@ test('图谱节点可检索、展开来源并返回原节点', async ({page}) =>
   await card.getByRole('link',{name:'查看收藏'}).click();
   await expect(page.getByRole('dialog')).toContainText('一份云端收藏');
 });
+
+test('模型不可用时说明公开资料入口，恢复后刷新切回联网检索', async ({page}) => {
+  let unavailable = true;
+  await page.route('**/api/health', route => route.fulfill({json: {
+    success: true, engine: unavailable ? 'mock' : 'live', accounts: false, modelUnavailable: unavailable,
+  }}));
+  await page.reload();
+  await expect(page.getByText(/模型暂不可用，仍可检索和对比示例/)).toBeVisible();
+  await expect(page.getByRole('button', {name:'公开资料',exact:true})).toBeVisible();
+  unavailable = false;
+  await page.reload();
+  await expect(page.getByRole('button', {name:'联网检索',exact:true})).toBeVisible();
+  await expect(page.getByText(/模型暂不可用，仍可检索和对比示例/)).toHaveCount(0);
+});

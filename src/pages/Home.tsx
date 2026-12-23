@@ -127,7 +127,11 @@ export default function Home() {
               <div className="hero-copy">
                 <div className="eyebrow"><span /> PANORAMIC INTELLIGENCE</div>
                 <h1>全知<span>视界</span></h1>
-                <p>一次检索，梳理时间线、关键数据与不同观点。</p>
+                {service.modelUnavailable ? (
+                  <div role="status" className="search-notice">
+                    <AlertCircle /><span>模型暂不可用，仍可检索和对比示例。其他主题请选「公开资料」，提交关键词后可联网查原文并收藏。</span>
+                  </div>
+                ) : <p>一次检索，梳理时间线、关键数据与不同观点。</p>}
                 {search}
                 {notice}
                 {service.engine === 'offline' && !error &&

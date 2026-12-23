@@ -8,7 +8,7 @@ import UserMenu from './UserMenu';
 const labels = { mock: '演示模式', live: '联网检索', connecting: '连接中', offline: '服务未连接' };
 
 export default function HomeHeader({ reset, archive, retry }: { reset: () => void; archive: () => void; retry: () => void }) {
-  const { engine, accounts } = useContext(ServiceContext);
+  const { engine, accounts, modelUnavailable } = useContext(ServiceContext);
   const user = useAuthStore(s => s.user);
   const help = useRef<HTMLDialogElement>(null);
   const show = () => help.current?.showModal();
@@ -36,7 +36,8 @@ export default function HomeHeader({ reset, archive, retry }: { reset: () => voi
             <button aria-label="关闭指南" onClick={() => help.current?.close()}><X /></button>
           </div>
           <h3>{labels[engine]}</h3>
-          {engine === 'mock' && <p>当前可检索首页的六个示例主题，内容来自本地整理的历史资料。输入「苹果」可以体验消歧。「公开资料」可联网查找更多主题，关键词会发给公开资料源。需要模型生成看板时，在服务器的 .env 中配置 LLM_API_KEY、LLM_BASE_URL 和 LLM_MODEL 后重启服务。</p>}
+          {modelUnavailable && <p>模型暂不可用。仍可检索和对比六个示例主题，或选择「公开资料」并提交关键词，联网阅读原文、收藏摘要。关键词会发送给公开资料源。模型恢复后刷新页面即可继续使用。</p>}
+          {engine === 'mock' && !modelUnavailable && <p>当前可检索首页的六个示例主题，内容来自本地整理的历史资料。输入「苹果」可以体验消歧。「公开资料」可联网查找更多主题，关键词会发给公开资料源。需要模型生成看板时，在服务器的 .env 中配置 LLM_API_KEY、LLM_BASE_URL 和 LLM_MODEL 后重启服务。</p>}
           {engine === 'live' && <p>检索词会发送给已配置的模型和搜索服务。请勿输入隐私信息。生成内容可能有误，重要结论请打开参考来源核实。</p>}
           {engine === 'offline' && <p>无法连接后端，请检查服务是否已启动。<button onClick={retry}>重新连接</button></p>}
           <h3>检索与对比</h3>

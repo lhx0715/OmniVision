@@ -4,11 +4,12 @@
  * 从 researchAgent.ts 抽取，供 queryPlanner / confidence / 未来模块复用，
  * 避免与 researchAgent 形成循环依赖。
  */
+import { modelUnavailable, recordModelRejection } from './modelAvailability.js'
 import { fetchWithTimeout, isAbortError } from './httpUtils.js'
 
 export function modelConfig() {
   return {
-    LLM_API_KEY: process.env.LLM_API_KEY?.trim() || '',
+    LLM_API_KEY: modelUnavailable() ? '' : process.env.LLM_API_KEY?.trim() || '',
     LLM_BASE_URL: process.env.LLM_BASE_URL?.trim().replace(/\/+$/, '') || 'https://api.openai.com/v1',
     LLM_MODEL: process.env.LLM_MODEL?.trim() || 'gpt-4o',
     LLM_ROUTER_MODEL: process.env.LLM_ROUTER_MODEL?.trim(),
@@ -66,6 +67,7 @@ export async function callLLM(
   }
 
   if (!res.ok) {
+    recordModelRejection(res.status)
     await res.body?.cancel()
     throw new Error(`LLM 请求失败: HTTP ${res.status}`)
   }

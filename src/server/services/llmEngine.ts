@@ -1,3 +1,4 @@
+import { recordModelRejection } from './modelAvailability.js'
 import { createParser } from 'eventsource-parser'
 import { z } from 'zod'
 import type { EntityType, IntelCard, IntelSource, SourceStats } from '@shared/types.js'
@@ -38,6 +39,7 @@ export async function streamWithLLM(
   }, 55000)
 
   if (!res.ok || !res.body) {
+    recordModelRejection(res.status)
     await res.body?.cancel()
     throw new Error(`模型请求失败 HTTP ${res.status}`)
   }
